@@ -20,36 +20,45 @@ export function identityDiagnostic(pid: number, expected?: string): string {
   const reason = expected ? cache.get(pid)?.failure ?? 'PROBE_UNAVAILABLE' : 'MISSING_CREATION_TIME';
   return 'pid=' + pid + ' ' + reason;
 }
-export function captureCreatedAt(pid: number, onDiagnostic?: (message: string) => void): string | undefined {
-  if (process.platform !== 'win32' || !pidExists(pid)) return undefined;
-  if (pid === process.pid && selfCreatedAt) return selfCreatedAt;
-  let createdAt: string | undefined, failure: string | undefined;
+function probeCreatedAt(pid: number, onDiagnostic?: (message: string) => void) {
   onDiagnostic?.('Windows identity read started: ' + pid);
   try {
     const output = childProcess.execFileSync(powershellPath, ['-NoProfile', '-NonInteractive', '-Command',
       "$ErrorActionPreference='Stop';$p=[Diagnostics.Process]::GetProcessById([int]$env:AGY_IDENTITY_PID);try{$handle=$p.Handle;[Console]::Out.Write($p.StartTime.ToUniversalTime().ToFileTimeUtc().ToString())}finally{$p.Dispose()}"],
     { windowsHide: true, encoding: 'utf8', timeout: 5000, maxBuffer: 8192, stdio: ['ignore', 'pipe', onDiagnostic ? 'pipe' : 'ignore'],
       env: { ...process.env, AGY_IDENTITY_PID: String(pid) } }).trim();
-    if (/^[0-9]{1,30}$/.test(output)) createdAt = output;
-    else {
-      failure = 'INVALID_OUTPUT';
-      onDiagnostic?.('Windows identity read returned invalid output: ' + output.slice(-8192));
-    }
+    if (/^[0-9]{1,30}$/.test(output)) return { createdAt: output };
+    onDiagnostic?.('Windows identity read returned invalid output: ' + output.slice(-8192));
+    return { failure: 'INVALID_OUTPUT' };
   } catch (error) {
     // 存活但无法取得创建标识时，必须保持 UNKNOWN；诊断不改变身份判定。
     const { code, status } = error as NodeJS.ErrnoException & { status?: number };
-    failure = code && /^[A-Z0-9_]{1,48}$/.test(code) ? code : Number.isInteger(status) ? 'EXIT_' + status : 'PROBE_FAILED';
+    const failure = code && /^[A-Z0-9_]{1,48}$/.test(code) ? code : Number.isInteger(status) ? 'EXIT_' + status : 'PROBE_FAILED';
     onDiagnostic?.('Windows identity read failed: ' + String(error));
+    return { failure };
   }
-  rememberIdentity(pid, createdAt, failure);
-  return createdAt;
+}
+export function captureCreatedAt(pid: number, onDiagnostic?: (message: string) => void): string | undefined {
+  if (process.platform !== 'win32' || !pidExists(pid)) return undefined;
+  if (pid === process.pid && selfCreatedAt) return selfCreatedAt;
+  let result = probeCreatedAt(pid, onDiagnostic);
+  // PowerShell 冷启动可能超时。服务和 worker 只在读取自身创建时间时重试一次。
+  if (pid === process.pid && result.failure === 'ETIMEDOUT') {
+    result = probeCreatedAt(pid, onDiagnostic);
+    if (result.failure) result.failure = 'ETIMEDOUT -> ' + result.failure;
+  }
+  rememberIdentity(pid, result.createdAt, result.failure);
+  return result.createdAt;
 }
 export function knownCreatedAt(pid: number): string | undefined {
   return cache.get(pid)?.createdAt ?? captureCreatedAt(pid);
 }
 export function requireSelfIdentity(): string | undefined {
   const createdAt = knownCreatedAt(process.pid);
-  if (process.platform === 'win32' && !createdAt) throw new Error('PROCESS_IDENTITY_UNAVAILABLE: cannot read this process creation time');
+  if (process.platform === 'win32' && !createdAt) {
+    const reason = cache.get(process.pid)?.failure ?? 'PROBE_UNAVAILABLE';
+    throw new Error('PROCESS_IDENTITY_UNAVAILABLE: cannot read this process creation time (' + reason + ')');
+  }
   return createdAt;
 }
 export function identityState(pid: number, expected?: string, heartbeatAt?: number, force = false, onDiagnostic?: (message: string) => void): IdentityState {

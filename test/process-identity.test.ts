@@ -46,6 +46,57 @@ after(() => {
   fs.rmSync(suite, { recursive: true, force: true });
 });
 
+// 每个场景使用独立模块，避免缓存的自身创建时间影响其他用例。
+function freshIdentity(name: string): Promise<typeof import('../src/utils/process-identity.js')> {
+  const url = new URL('../src/utils/process-identity.ts', import.meta.url);
+  url.searchParams.set('case', name);
+  return import(url.href);
+}
+
+for (const { name, probes, failure } of [
+  { name: 'recovers after one timeout', probes: ['ETIMEDOUT', '12345'], failure: null },
+  { name: 'stops after two timeouts', probes: ['ETIMEDOUT', 'ETIMEDOUT'], failure: 'ETIMEDOUT -> ETIMEDOUT' },
+  { name: 'reports the final failure', probes: ['ETIMEDOUT', 'EACCES'], failure: 'ETIMEDOUT -> EACCES' },
+  { name: 'does not retry access denial', probes: ['EACCES'], failure: 'EACCES' },
+  { name: 'does not retry malformed output', probes: ['not a timestamp'], failure: 'INVALID_OUTPUT' }
+]) {
+  test('Windows self identity ' + name, { skip: process.platform !== 'win32' }, async t => {
+    const identity = await freshIdentity(name);
+    let calls = 0;
+    t.mock.method(childProcess, 'execFileSync', () => {
+      const result = probes[calls++];
+      if (result === 'ETIMEDOUT' || result === 'EACCES') throw Object.assign(new Error('private command'), { code: result });
+      return result;
+    });
+    if (failure) {
+      assert.throws(identity.requireSelfIdentity, {
+        message: 'PROCESS_IDENTITY_UNAVAILABLE: cannot read this process creation time (' + failure + ')'
+      });
+    } else {
+      assert.equal(identity.requireSelfIdentity(), '12345');
+      assert.equal(identity.requireSelfIdentity(), '12345');
+    }
+    assert.equal(calls, probes.length);
+  });
+}
+
+test('Windows worker self check retries a timeout and still verifies the expected timestamp', { skip: process.platform !== 'win32' }, async t => {
+  const identity = await freshIdentity('worker');
+  const probe = t.mock.method(childProcess, 'execFileSync', () => '12345');
+  probe.mock.mockImplementationOnce(() => { throw Object.assign(new Error('timeout'), { code: 'ETIMEDOUT' }); });
+  assert.equal(identity.identityState(process.pid, '54321'), 'EXITED');
+  assert.equal(identity.identityState(process.pid, '12345'), 'ALIVE');
+  assert.equal(probe.mock.callCount(), 2);
+});
+
+test('Windows identity checks for another process do not retry timeouts', { skip: process.platform !== 'win32' }, t => {
+  const probe = t.mock.method(childProcess, 'execFileSync', () => {
+    throw Object.assign(new Error('probe timeout'), { code: 'ETIMEDOUT' });
+  });
+  assert.equal(identityState(process.ppid, '12345', undefined, true), 'UNKNOWN');
+  assert.equal(probe.mock.callCount(), 1);
+});
+
 test('a reused owner PID still needs Windows Job proof before ending the old task and allowing directory reuse', { skip: process.platform !== 'win32' }, () => {
   const workspace = fixture('reused-owner'), wrong = String(BigInt(requireSelfIdentity()!) + 1n);
   const file = lease('reused-owner', workspace, process.pid, wrong);
