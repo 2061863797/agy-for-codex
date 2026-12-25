@@ -9,7 +9,8 @@ export const taskInput = {
   prompt: fields.prompt.describe('任务描述，最多 24,000 字符。Windows 转义后的命令行最多 30,000 字符。'),
   workspace_dir: z.string().trim().min(1).max(32767).refine(path.isAbsolute, 'workspace_dir must be absolute'),
   context: fields.context.describe('补充上下文，最多 20,000 字符；仍受组合命令行长度限制。'),
-  model: fields.model, effort: fields.effort.optional().describe('保持指定推理强度；CLI 或模型不支持时失败，不自动降档。'),
+  model: fields.model.describe('可选。省略时依次使用会话设置、MCP 配置、agy 默认模型。指定的模型不可用时不自动替换。'),
+  effort: fields.effort.optional().describe('可选。省略时依次使用会话设置、MCP 配置、agy 默认强度。指定的强度不受支持时不自动降档。'),
   cli_mode: fields.cliMode.describe('默认 accept-edits，完成受托任务；只有明确需要规划流程时选择 plan。ask 的禁止修改约束独立于此模式。'),
   auto_approve: z.boolean().default(true).describe('默认 true，使用 agy 原生自动审批，批准所有工具，包括文件写入和命令。显式 false 时遵循本机 agy 权限配置和白名单。省略时若服务配置了 defaultAutoApprove 则以配置为准；显式传值优先。'),
   async_mode: z.boolean().optional().describe('默认 false（同步）。MCP 本身在任务完成时没有任何通知；只有 Claude Code 安装了本插件（自带完成唤醒钩子）时，'

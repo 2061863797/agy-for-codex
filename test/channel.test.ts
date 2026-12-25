@@ -86,7 +86,7 @@ after(async () => {
 test('coding without changes succeeds; model prose is not machine verification', async () => {
   const workspace = fixture('no-changes'), result = await run(workspace, { response: 'No files were modified. All tests passed.' });
   assert.equal(result.status, 'SUCCESS', JSON.stringify(result)); assert.equal(result.schemaVersion, 3); assert(!('verification' in result));
-  assert.equal(result.model, 'gemini-4-hydrogen'); assert.equal(result.effort, 'high');
+  assert.equal(result.model, null); assert.equal(result.effort, null);
   assert.equal(result.upstreamDurationSeconds, 123); assert(result.elapsedSeconds !== null && result.elapsedSeconds < 30);
   assert.deepEqual(result.usage, { input_tokens: 12, output_tokens: 4 }); assert(!('audit' in result)); assert(!('rollback' in result)); assert(!('tokens' in result));
   assert.equal(result.cliMode, 'accept-edits'); assert.equal(result.autoApprove, true); assert.equal(result.cliPermissionMode, 'always-proceed');
@@ -260,18 +260,21 @@ test('invalid or retired stdout fails even before an official success, without r
 });
 test('analysis intent, explicit planning, approval and effort reach the CLI independently', async () => {
   for (const [name, options, effort, mode, approval] of [
-    ['ask-normal', { analysis: true }, 'high', 'accept-edits', true],
-    ['code-plan', { mode: 'plan' }, 'high', 'plan', true],
+    ['ask-normal', { analysis: true }, null, 'accept-edits', true],
+    ['code-plan', { mode: 'plan' }, null, 'plan', true],
     ['explicit-max', { effort: 'max', autoApprove: true }, 'max', 'accept-edits', true],
     ['explicit-xhigh', { effort: 'xhigh' }, 'xhigh', 'accept-edits', true],
-    ['ask-review', { analysis: true, autoApprove: false }, 'high', 'accept-edits', false],
-    ['code-review', { autoApprove: false }, 'high', 'accept-edits', false],
-    ['code-plan-review', { mode: 'plan', autoApprove: false }, 'high', 'plan', false]
+    ['ask-review', { analysis: true, autoApprove: false }, null, 'accept-edits', false],
+    ['code-review', { autoApprove: false }, null, 'accept-edits', false],
+    ['code-plan-review', { mode: 'plan', autoApprove: false }, null, 'plan', false]
   ] as const) {
     const workspace = fixture(name), capture = path.join(suite, name + '.args.json');
     const result = await run(workspace, { capture }, options); assert.equal(result.status, 'SUCCESS');
     const args: string[] = JSON.parse(fs.readFileSync(capture, 'utf8')).args;
-    assert.equal(args[args.indexOf('--mode') + 1], mode); assert.equal(args[args.indexOf('--effort') + 1], effort);
+    assert.equal(args[args.indexOf('--mode') + 1], mode);
+    assert(!args.includes('--model')); assert.equal(result.model, null); assert.equal(result.effort, effort);
+    if (effort) assert.equal(args[args.indexOf('--effort') + 1], effort);
+    else assert(!args.includes('--effort'));
     assert.equal(args.includes('--dangerously-skip-permissions'), approval); assert.equal(args[args.indexOf('--print-timeout') + 1], '0');
     assert.equal(args.includes('--disable-slash-commands'), mode !== 'plan');
     assert.equal(result.autoApprove, approval); assert.equal(result.cliPermissionMode, approval ? 'always-proceed' : 'request-review');
@@ -347,6 +350,23 @@ test('continuation reuses its directory without fingerprint or implicit continua
   fs.renameSync(first.executionWorkspaceDir!, first.executionWorkspaceDir! + '-moved');
   assert.equal((await run(workspace, {}, { conversationId: first.conversationId })).errorCode, 'CONVERSATION_WORKSPACE_MISSING');
 });
+test('native defaults stay omitted through worker handoff and model-only continuation', async () => {
+  const workspace = fixture('native-defaults'), capture = path.join(workspace, 'args.json');
+  const first = await run(workspace, { capture });
+  assert.equal(first.status, 'SUCCESS', first.errorMessage ?? '');
+  const args = () => JSON.parse(fs.readFileSync(capture, 'utf8')).args as string[];
+  assert(!args().includes('--model')); assert(!args().includes('--effort'));
+  const conversationId = first.conversationId!;
+  const resumed = await run(workspace, { capture }, { conversationId });
+  assert.equal(resumed.status, 'SUCCESS'); assert.equal(resumed.model, null); assert.equal(resumed.effort, null);
+  assert(args().includes('--conversation')); assert(!args().includes('--model')); assert(!args().includes('--effort'));
+  const explicit = await run(workspace, { capture }, { conversationId, model: 'saved-model' });
+  assert.equal(explicit.model, 'saved-model'); assert.equal(explicit.effort, null);
+  const inherited = await run(workspace, { capture }, { conversationId });
+  assert.equal(inherited.status, 'SUCCESS'); assert.equal(inherited.model, 'saved-model'); assert.equal(inherited.effort, null);
+  const last = args();
+  assert.equal(last[last.indexOf('--model') + 1], 'saved-model'); assert(!last.includes('--effort'));
+});
 test('continuation inherits saved model and effort, then persists explicit overrides independently', async () => {
   const workspace = fixture('saved-settings'), capture = path.join(workspace, 'args.json');
   const first = await run(workspace, {}, { model: 'saved-model', effort: 'xhigh' });
@@ -372,7 +392,8 @@ test('initialization persists the running session; cancellation and invalid resu
     const file = path.join(home, '.gemini', 'antigravity-mcp-conversations-v3', crypto.createHash('sha256').update(id).digest('hex') + '.json');
     const record = JSON.parse(fs.readFileSync(file, 'utf8'));
     assert.equal(record.taskId, started.taskId); assert.equal(record.workspaceDir, running.executionWorkspaceDir); assert(!('sourceWorkspaceDir' in record));
-    assert.equal(record.model, running.model); assert.equal(record.effort, running.effort);
+    assert.equal(running.model, null); assert.equal(running.effort, null);
+    assert(!('model' in record)); assert(!('effort' in record));
     assert.equal(running.status, 'RUNNING'); assert.equal(running.response, '');
     await waitFor(() => fs.existsSync(path.join(running.executionWorkspaceDir!, 'a.txt')));
     assert.equal((await run(workspace, {}, { conversationId: id })).errorCode, 'WORKSPACE_BUSY');
@@ -953,6 +974,19 @@ test('Windows confirmed CLI creation failure makes the workspace reusable withou
     if (previous === undefined) delete process.env.ANTIGRAVITY_SKIP_VERSION_CHECK;
     else process.env.ANTIGRAVITY_SKIP_VERSION_CHECK = previous;
   }
+});
+test('model and effort overrides are optional independently and malformed settings still fail', () => {
+  const file = path.join(suite, 'optional-config.json');
+  const read = (value: unknown) => {
+    fs.writeFileSync(file, JSON.stringify(value)); return new ConfigManager(file).getConfig();
+  };
+  for (const value of [{}, { defaultModel: 'custom-model' }, { defaultEffort: 'high' }, { defaultAutoApprove: false }]) {
+    assert.deepEqual(read(value), value);
+  }
+  for (const value of [{ defaultModel: '' }, { defaultModel: null }, { defaultModel: 'bad model' }, { defaultEffort: null }, { defaultEffort: 'bad' }]) {
+    assert.throws(() => read(value), /INVALID_CONFIG/);
+  }
+  assert.throws(() => new ConfigManager(path.join(suite, 'missing-config.json')), /INVALID_CONFIG/);
 });
 test('config stays read-only and rejects removed migration/cache fields', () => {
   const config = path.join(suite, 'config.json'), bytes = '{"defaultModel":"gemini-4-hydrogen","defaultEffort":"high"}';

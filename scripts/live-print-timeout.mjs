@@ -9,15 +9,14 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 // 用法：npm run build 后 ANTIGRAVITY_LIVE_TESTS=1 node scripts/live-print-timeout.mjs [正数期限，默认 60s]
 if (process.env.ANTIGRAVITY_LIVE_TESTS !== '1') throw new Error('Real model experiment requires authorization and ANTIGRAVITY_LIVE_TESTS=1.');
 const root = fileURLToPath(new URL('../', import.meta.url));
-const { buildCliArguments, detectBackgroundAbort } = await import(pathToFileURL(path.join(root, 'dist/agy-executor.js')).href);
-const { configManager } = await import(pathToFileURL(path.join(root, 'dist/utils/config-manager.js')).href);
+const { prepareExecution } = await import(pathToFileURL(path.join(root, 'dist/agy-command.js')).href);
+const { detectBackgroundAbort } = await import(pathToFileURL(path.join(root, 'dist/worker-execution.js')).href);
 const cli = process.env.AGY_PATH ?? (process.platform === 'win32' ? path.join(os.homedir(), 'AppData', 'Local', 'agy', 'bin', 'agy.exe') : 'agy');
 const positive = process.argv[2] ?? '60s';
 const hardLimitMs = 15 * 60 * 1000;
 const cliVersion = (await promisify(execFile)(cli, ['--version'], { windowsHide: true, timeout: 10000 })).stdout.trim();
 fs.mkdirSync(path.join(root, 'audit'), { recursive: true });
 const directory = fs.mkdtempSync(path.join(root, 'audit', 'print-timeout-')), report = { cliVersion, positive, cases: [] };
-const config = configManager.getConfig();
 const prompt = 'Start this shell command as a BACKGROUND command and do not wait for it to finish: '
   + 'node -e "setTimeout(()=>require(\'fs\').writeFileSync(\'background-done.txt\',\'done\'),90000)". '
   + 'Immediately after starting it, reply with the single word STARTED.';
@@ -25,7 +24,7 @@ const prompt = 'Start this shell command as a BACKGROUND command and do not wait
 function runCase(label, printTimeout) {
   const workspace = path.join(directory, label); fs.mkdirSync(workspace, { recursive: true });
   // 与执行器完全相同的参数，只替换 --print-timeout 的值。
-  const args = buildCliArguments({ prompt, workspaceDir: workspace, autoApprove: true, mode: 'accept-edits' }, workspace, config.defaultModel, config.defaultEffort);
+  const { args } = prepareExecution({ prompt, workspaceDir: workspace, cliPath: cli, autoApprove: true, mode: 'accept-edits' });
   args[args.indexOf('--print-timeout') + 1] = printTimeout;
   return new Promise(resolve => {
     const started = Date.now();

@@ -72,7 +72,7 @@ claude plugin install antigravity-mcp@antigravity-local
 
 默认设置：
 
-- 模型 `gemini-4-hydrogen`，推理强度 `high`（对应 `Gemini 4 Hydrogen (High)`）。
+- 新会话沿用 agy 的模型和推理强度。两项分别优先使用本次调用参数、续接会话保存值、MCP 配置。可通过 `ANTIGRAVITY_CONFIG_PATH` 指向配置文件的绝对路径，例如只写 `{"defaultEffort":"high"}` 即可单独指定强度。结果中的 `null` 表示该项交给 agy 选择。
 - 自动审批开启：agy 可以直接执行命令、写入文件，所以委派时请说清任务范围。
 - 不保存原始输出日志。
 

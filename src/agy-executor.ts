@@ -93,8 +93,8 @@ export async function executeAgy(input: AgyExecuteOptions, workerTaskId?: string
   let prepared: PreparedExecution | undefined;
   let leased = false, task: TaskRecord;
   try {
-    prepared = prepareExecution(input);
-    const { options, source, workspace, model, effort, executable } = prepared;
+    prepared = prepareExecution(input, workerTaskId ? 'worker' : 'request');
+    const { options, source, workspace, executable } = prepared;
     if (workerTaskId) {
       const lease = taskTracker.get(taskId)?.lease;
       if (!lease) throw new Error('WORKER_BINDING_INVALID');
@@ -109,7 +109,8 @@ export async function executeAgy(input: AgyExecuteOptions, workerTaskId?: string
       const posixJobToken = process.platform === 'linux' ? crypto.randomUUID() : undefined;
       leased = acquireWorkspaceLease(taskId, workspace, posixJobToken);
       if (!leased) throw new Error('WORKSPACE_BUSY: another task owns this execution directory');
-      task = taskTracker.create({ taskId, workspaceDir: source, executionWorkspaceDir: workspace, model, effort,
+      task = taskTracker.create({ taskId, workspaceDir: source, executionWorkspaceDir: workspace,
+        model: options.model ?? null, effort: options.effort ?? null,
         cliMode: options.mode ?? 'accept-edits', autoApprove: options.autoApprove ?? true, readOnly: options.readOnly ?? false,
         conversationId: options.conversationId ?? null },
         { posixJobToken, lease: workspaceLeaseReference(taskId), executionTimeoutMs: options.executionTimeoutMs });
@@ -133,11 +134,11 @@ export async function executeAgy(input: AgyExecuteOptions, workerTaskId?: string
   return waitForTask(task, prepared.options);
 }
 
-async function submitTask(task: TaskRecord, { options, model, effort, executable }: PreparedExecution): Promise<TaskResult> {
+async function submitTask(task: TaskRecord, { options, executable }: PreparedExecution): Promise<TaskResult> {
   const taskId = task.result.taskId!;
   const notifyProgress = requestProgress(options);
   notifyProgress(task.result);
-  try { await launchWorker(task, { ...options, model, effort, cliPath: executable }); }
+  try { await launchWorker(task, { ...options, cliPath: executable }); }
   catch (error) {
     if (task.workerPid && identityState(task.workerPid, task.workerCreatedAt) !== 'EXITED') {
       task.result.errorCode = 'WORKER_START_UNCONFIRMED'; task.result.errorMessage = String(error);

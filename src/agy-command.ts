@@ -19,7 +19,7 @@ const InputSchema = z.object({
 }).strict();
 export type AgyExecuteOptions = z.infer<typeof InputSchema>;
 
-export function buildCliArguments(options: AgyExecuteOptions, workspace: string, model: string, effort: string): string[] {
+function buildCliArguments(options: AgyExecuteOptions, workspace: string): string[] {
   const instruction = options.mode === 'plan' ? 'Produce the requested plan; do not apply implementation changes.'
   : options.analysis ? 'Analyze only; do not modify files. Deliver the requested answer, investigation or review findings, rather than an implementation plan unless explicitly requested.'
     : 'Complete only the requested edits.';
@@ -27,7 +27,9 @@ export function buildCliArguments(options: AgyExecuteOptions, workspace: string,
   const prompt = [options.prompt, options.context ? 'Context:\n' + options.context : '',
   'Execution workspace: ' + workspace + '. ' + instruction + readOnly].filter(Boolean).join('\n\n');
   const args = [...options.cliArgsPrefix ?? [], '-p', prompt, '--output-format', 'stream-json', '--print-timeout', '0',
-  '--add-dir', workspace, '--model', model, '--effort', effort, '--mode', options.mode ?? 'accept-edits', '--sandbox'];
+    '--add-dir', workspace, '--mode', options.mode ?? 'accept-edits', '--sandbox'];
+  if (options.model) args.push('--model', options.model);
+  if (options.effort) args.push('--effort', options.effort);
   if (options.autoApprove) args.push('--dangerously-skip-permissions');
   // 普通委派保留提示原文；明确选择 plan 时保留 CLI 的规划指令展开。
   if (options.mode !== 'plan') args.push('--disable-slash-commands');
@@ -40,7 +42,7 @@ export function validateCommandLine(executable: string, args: string[], platform
 }
 export type PreparedExecution = ReturnType<typeof prepareExecution>;
 
-export function prepareExecution(input: AgyExecuteOptions) {
+export function prepareExecution(input: AgyExecuteOptions, origin: 'request' | 'worker' = 'request') {
   const options = InputSchema.parse(input);
   if (options.requestSignal?.aborted) throw new Error('CANCELLED');
   if (options.readOnly && !options.analysis) throw new Error('INVALID_ARGUMENT: read_only is only available for analysis tasks (antigravity_ask)');
@@ -51,12 +53,15 @@ export function prepareExecution(input: AgyExecuteOptions) {
     const safety = validateWorkspaceSafety(directory);
     if (!safety.safe) throw new Error('INVALID_ARGUMENT: ' + safety.reason);
   }
-  const config = configManager.getConfig();
-  const model = options.model ?? session?.model ?? config.defaultModel;
-  const effort = options.effort ?? session?.effort ?? config.defaultEffort;
-  options.autoApprove ??= config.defaultAutoApprove ?? true;
+  // 提交时只解析一次。传给 worker 的空缺项表示交给 agy 选择。
+  if (origin === 'request') {
+    const config = configManager.getConfig();
+    options.model ??= session?.model ?? config.defaultModel;
+    options.effort ??= session?.effort ?? config.defaultEffort;
+    options.autoApprove ??= config.defaultAutoApprove ?? true;
+  }
   const executable = options.cliPath ?? getAgyExecutablePath();
-  const args = buildCliArguments(options, workspace, model, effort);
+  const args = buildCliArguments(options, workspace);
   validateCommandLine(executable, args);
-  return { options, source, workspace, model, effort, args, executable };
+  return { options, source, workspace, args, executable };
 }

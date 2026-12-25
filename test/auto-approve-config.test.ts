@@ -11,6 +11,7 @@ const config = path.join(root, 'config.json');
 fs.writeFileSync(config, JSON.stringify({ defaultModel: 'gemini-4-hydrogen', defaultEffort: 'high', defaultAutoApprove: false }));
 process.env.ANTIGRAVITY_CONFIG_PATH = config; process.env.ANTIGRAVITY_MCP_STATE_HOME = path.join(root, 'state');
 const { executeAgy } = await import('../src/agy-executor.js');
+const { prepareExecution } = await import('../src/agy-command.js');
 const { taskTracker } = await import('../src/utils/task-tracker.js');
 const { ConfigManager } = await import('../src/utils/config-manager.js');
 const { createAntigravityServer } = await import('../src/server.js');
@@ -33,12 +34,27 @@ test('defaultAutoApprove is optional, defaults to true and must be boolean', () 
   assert.throws(() => new ConfigManager(file), /INVALID_CONFIG/);
 });
 
+test('workers keep the submitted options even if the local config supplies both defaults', () => {
+  const input = { prompt: 'test', workspaceDir: workspace('worker-options'), cliPath: process.execPath, autoApprove: false };
+  const submitted = prepareExecution({ ...input, model: 'requested' });
+  assert.equal(submitted.options.model, 'requested'); assert.equal(submitted.options.effort, 'high');
+  const inherited = prepareExecution({ ...input, effort: 'medium' });
+  assert.equal(inherited.options.model, 'gemini-4-hydrogen'); assert.equal(inherited.options.effort, 'medium');
+  const worker = prepareExecution(input, 'worker');
+  assert(!worker.args.includes('--model')); assert(!worker.args.includes('--effort'));
+  assert(!worker.args.includes('--dangerously-skip-permissions'));
+});
+
 test('an omitted approval uses the configured default; an explicit value wins', async () => {
   const omitted = workspace('omitted'), capture = path.join(root, 'omitted.json');
   const defaulted = await executeAgy({ prompt: 'FIXTURE:' + JSON.stringify({ capture }), workspaceDir: omitted, cliPath: process.execPath, cliArgsPrefix: [cli], requestWaitTimeoutMs: 20000 });
   const diagnostic = (result: typeof defaulted) => JSON.stringify({ errorCode: result.errorCode, failureStage: result.failureStage,
     errorMessage: result.errorMessage, stderrTail: result.stderrTail.slice(-2000) });
   assert.equal(defaulted.status, 'SUCCESS', diagnostic(defaulted)); assert.equal(defaulted.autoApprove, false);
+  assert.equal(defaulted.model, 'gemini-4-hydrogen'); assert.equal(defaulted.effort, 'high');
+  const args = capturedArgs(capture);
+  assert.equal(args[args.indexOf('--model') + 1], defaulted.model);
+  assert.equal(args[args.indexOf('--effort') + 1], defaulted.effort);
   assert(!capturedArgs(capture).includes('--dangerously-skip-permissions'));
   const explicitCapture = path.join(root, 'explicit.json');
   const explicit = await executeAgy({ prompt: 'FIXTURE:' + JSON.stringify({ capture: explicitCapture }), workspaceDir: workspace('explicit'), autoApprove: true,

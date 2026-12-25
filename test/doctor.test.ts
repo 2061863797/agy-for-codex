@@ -31,8 +31,9 @@ test('doctor passes every check without starting a model', async () => {
     assert.equal(check(report, 'readonlyGuard').skipped, true);
     assert.equal(check(report, 'readonlyGuard').detail.status, 'not_installed');
     assert.equal(check(report, 'agy').detail.version, '1.3.0');
-    assert.equal(typeof check(report, 'config').detail.defaultModel, 'string');
-    assert.equal(typeof check(report, 'config').detail.defaultEffort, 'string');
+    assert.equal(check(report, 'config').detail.defaultModel, null);
+    assert.equal(check(report, 'config').detail.defaultEffort, null);
+    assert.match(String(check(report, 'config').detail.note), /agy/);
     assert.equal(check(report, 'powershell').detail.languageMode, 'FullLanguage');
     assert.equal(check(report, 'stateDir').detail.atomicHardLinks, true);
     assert.equal(check(report, 'stateDir').detail.testedDirectory, fs.realpathSync.native(state));

@@ -105,8 +105,9 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
     // 配置在模块加载时解析；动态导入使无效配置成为检查结果而不是启动崩溃。
     const { configManager } = await import('./config-manager.js');
     const { defaultModel, defaultEffort, defaultAutoApprove } = configManager.getConfig();
-    checks.push({ name: 'config', ok: true, detail: { path: configPath, exists: fs.existsSync(configPath), defaultModel, defaultEffort, defaultAutoApprove: defaultAutoApprove ?? true,
-      note: '默认模型是否在 agy 账号中可用未经模型调用验证；不可用时由用户显式指定 model。' } });
+    checks.push({ name: 'config', ok: true, detail: { path: configPath, exists: fs.existsSync(configPath),
+      defaultModel: defaultModel ?? null, defaultEffort: defaultEffort ?? null, defaultAutoApprove: defaultAutoApprove ?? true,
+      note: '模型或强度为 null 表示该项未配置，默认由 agy 选择。此检查不调用模型。' } });
   } catch (error) { checks.push({ name: 'config', ok: false, detail: { path: configPath, error: message(error) } }); }
 
   let leaseDirectory: string | undefined;

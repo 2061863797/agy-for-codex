@@ -27,7 +27,7 @@ fs.writeFileSync(path.join(workspace, 'sum.test.cjs'), [
 fs.writeFileSync(path.join(workspace, 'protected.txt'), 'independent sentinel\n');
 const hash = file => crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 const hashes = () => Object.fromEntries(fs.readdirSync(workspace).sort().map(name => [name, hash(path.join(workspace, name))]));
-const baseline = hashes(), report = { cliVersion, workspace, model: 'gemini-4-hydrogen', effort: 'high', cases: [], passed: false };
+const baseline = hashes(), report = { cliVersion, workspace, cases: [], passed: false };
 const client = new Client({ name: 'agy-channel-live', version: '3' });
 const transport = new StdioClientTransport({ command: process.execPath,
   args: [path.resolve(process.env.ANTIGRAVITY_LIVE_SERVER ?? path.join(root, 'dist/index.js'))], env: { ...process.env, AGY_PATH: cli }, stderr: 'pipe' });
@@ -36,7 +36,7 @@ const data = value => { assert(value.structuredContent); assert.deepEqual(JSON.p
   return value.structuredContent.kind === 'task' ? value.structuredContent.data : value.structuredContent; };
 const invoke = async (label, name, args) => {
   let result = data(await client.callTool({ name, arguments: { ...args, workspace_dir: workspace,
-    model: report.model, effort: report.effort, async_mode: true, execution_timeout_minutes: 5 } }));
+    async_mode: true, execution_timeout_minutes: 5 } }));
   activeTask = result.taskId;
   while (result.status === 'RUNNING') {
     result = data(await client.callTool({ name: 'antigravity_status',

@@ -234,8 +234,8 @@ Windows 上如果无法确认进程身份，`managedProcess` 会显示 `UNKNOWN`
 | 参数 | 默认值 | 说明 |
 | --- | --- | --- |
 | `context` | 无 | 补充上下文，最多 20,000 字符 |
-| `model` | 配置的默认模型 | 指定的模型不可用时直接失败，不自动替换 |
-| `effort` | 配置的默认强度 | `low` / `medium` / `high` / `xhigh` / `max` |
+| `model` | 跟随 agy，可由会话或配置覆盖 | 指定的模型不可用时直接失败，不自动替换 |
+| `effort` | 跟随 agy，可由会话或配置覆盖 | `low` / `medium` / `high` / `xhigh` / `max` |
 | `cli_mode` | `accept-edits` | 需要规划流程时传 `plan` |
 | `auto_approve` | `true` | 自动批准命令和文件写入；`false` 时遵循本机 agy 的权限配置 |
 | `read_only` | `false` | 仅 `antigravity_ask`：只允许原生读取、搜索及进度工具；终端和编辑不可用 |
@@ -253,7 +253,7 @@ Windows 上如果无法确认进程身份，`managedProcess` 会显示 `UNKNOWN`
 
 ### config.json
 
-仓库自带的 [config.json](config.json) 只包含前两项，完整写法如下：
+仓库自带的 [config.json](config.json) 是 `{}`。新会话默认沿用本机 agy 的模型和推理强度。只想固定强度时，可以只写 `{"defaultEffort":"high"}`。要同时指定模型和审批偏好，可以使用下面的配置。
 
 ```json
 {
@@ -263,9 +263,9 @@ Windows 上如果无法确认进程身份，`managedProcess` 会显示 `UNKNOWN`
 }
 ```
 
-- `defaultModel`、`defaultEffort`：调用方不指定时使用。默认模型必须在你的 agy 账号中可用；使用基础模型名（如 `gemini-4-hydrogen`）配合 `defaultEffort`（如 `high` 对应 `Gemini 4 Hydrogen (High)`），可避免调用方仅覆盖 `effort` 时出现模型与强度冲突。
-- `defaultAutoApprove`：可选，调用方省略 `auto_approve` 时使用，不写等同于 `true`。
-- 优先级：调用时显式传入的值 → 续接会话保存的值（仅模型和强度） → 配置文件 → 内置默认值。
+- `defaultModel` 和 `defaultEffort` 都可省略。请选用账号可用的模型及其支持的强度。要恢复跟随 agy，删除对应字段，保留有效的 JSON 对象。
+- 模型和强度分别按本次调用、续接会话保存值、MCP 配置的顺序取值。仍未指定的项由 agy 决定，MCP 会省略对应的 `--model` 或 `--effort` 参数。已有会话保留原先保存的设置。
+- `defaultAutoApprove` 在调用方省略 `auto_approve` 时生效，默认值为 `true`。
 
 建议把自定义配置放在仓库之外，用 `ANTIGRAVITY_CONFIG_PATH` 指定，这样更新代码时不会冲突。
 
@@ -281,6 +281,7 @@ Windows 上如果无法确认进程身份，`managedProcess` 会显示 `UNKNOWN`
 
 ## 结果与进度
 
+- 任务结果中的 `model` 和 `effort` 记录 MCP 传给 agy 的值。`null` 表示该项由 agy 选择。MCP 不会猜测实际选择，也不会把猜测写入会话。
 - 任务状态共五种：`RUNNING`、`SUCCESS`、`ERROR`、`CANCELLED`、`TIMEOUT`。
 - **`SUCCESS` 只表示 agy 调用成功，不代表成果正确。** 调用方仍需检查改动并运行测试。
 - 失败时结果附带 `errorCode`、`failureStage`、`errorMessage` 和建议操作 `nextAction`，已取得的响应和会话都会保留。

@@ -34,7 +34,7 @@ function isGeminiFilterNotice(response: string): boolean {
   return response.trim().replace(/\s+/g, ' ') === geminiFilterNotice;
 }
 
-function trackStream(task: TaskRecord, { options, model, effort, workspace }: PreparedExecution) {
+function trackStream(task: TaskRecord, { options, workspace }: PreparedExecution) {
   const taskId = task.result.taskId!;
   const progress = new TaskProgress(), audit = options.readOnly ? new ReadonlyAudit() : undefined;
   const partial = new PartialOutput(partialFile(taskId));
@@ -42,7 +42,7 @@ function trackStream(task: TaskRecord, { options, model, effort, workspace }: Pr
   function register(id: string) {
     if (registered === id) return;
     if (options.conversationId && id !== options.conversationId) throw new Error('CLI_OUTPUT_INVALID: CLI changed the requested conversation ID');
-    sessionManager.save(id, workspace, taskId, { model, effort });
+    sessionManager.save(id, workspace, taskId, { model: options.model, effort: options.effort });
     taskTracker.update(task, { conversationId: id });
     taskTracker.persist(task, true);
     registered = id;
