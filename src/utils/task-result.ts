@@ -11,6 +11,7 @@ export const QuotaResultSchema = z.object({
   groups: z.array(z.object({ name: z.string().max(256), description: z.string().max(4096).optional(),
     buckets: z.array(z.object({ id: z.string().max(128), name: z.string().max(256), window: z.string().max(64),
       description: z.string().max(4096).optional(), remaining_fraction: z.number().min(0).max(1).nullable().default(null),
+      remaining_amount: z.number().int().safe().nonnegative().nullable().optional(),
       reset_time: z.string().datetime({ offset: true }).nullable().default(null) })).max(16) })).max(16)
 }).strict();
 export type QuotaResult = z.infer<typeof QuotaResultSchema>;
@@ -36,6 +37,7 @@ export const ResultSchema = z.object({
     state: z.enum(['ACTIVE', 'DONE']), success: z.boolean().nullable() }).strict()).max(5).default([]),
   latestText: z.string().max(4000).default(''),
   managedProcess: z.enum(['NOT_STARTED', 'ALIVE', 'EXITED', 'UNKNOWN']), deadlineAt: z.string().nullable(),
+  identityDiagnostic: z.string().max(128).optional(),
   usage: z.record(z.unknown()).nullable(), upstreamDurationSeconds: z.number().nonnegative().nullable(),
   rawLog: z.object({ path: z.string(), maxBytes: z.number(), writtenBytes: z.number(), truncated: z.boolean() }).strict().nullable(),
   // 仅 ask 且工作目录是 git 仓库时出现；变化不代表一定由 agent 造成。
@@ -54,6 +56,7 @@ export const TaskSummarySchema = z.object({
   revision: ResultSchema.shape.revision, unchanged: ResultSchema.shape.unchanged,
   executionStatus: ResultSchema.shape.executionStatus.optional(), currentPhase: PhaseSchema.optional(),
   elapsedSeconds: ResultSchema.shape.elapsedSeconds.optional(), managedProcess: ResultSchema.shape.managedProcess.optional(),
+  identityDiagnostic: ResultSchema.shape.identityDiagnostic,
   lastProgressAt: ResultSchema.shape.lastProgressAt.optional(), lastActivity: ResultSchema.shape.lastActivity.optional(),
   activeTool: ResultSchema.shape.activeTool.optional(), activeFile: ResultSchema.shape.activeFile.optional(),
   recentCommand: z.string().max(512).nullable().optional(), errorCode: ResultSchema.shape.errorCode.optional(),
@@ -79,6 +82,7 @@ export function summarizeTask(result: TaskResult): TaskResult | TaskSummary {
     lastActivity: result.lastActivity ? { ...result.lastActivity, command: brief(result.lastActivity.command) } : null,
     activeTool: result.activeTool, activeFile: result.activeFile, recentCommand: brief(result.recentCommand)
   });
+  if (result.identityDiagnostic) summary.identityDiagnostic = result.identityDiagnostic;
   if (result.errorCode) Object.assign(summary, { errorCode: result.errorCode, failureStage: result.failureStage,
     errorMessage: brief(result.errorMessage), nextAction: brief(result.nextAction), exitReason: brief(result.exitReason),
     resumeExample: result.resumeExample?.slice(0, 2048) ?? null });
@@ -137,11 +141,12 @@ function explainFailure(result: TaskResult): string | null {
   if (code === 'TIMEOUT') return '执行期限（execution_timeout_minutes）到期，MCP 主动停止了 agy；已有文件和会话保留。';
   if (code === 'CANCELLED') return '任务被取消（antigravity_cancel_task 或客户端取消），MCP 停止了 agy；已有文件和会话保留。';
   if (code === 'WORKER_INTERRUPTED') return 'MCP 的后台执行进程（worker）意外退出，agy 随之结束；不是 agy 自身报错。';
-  if (code === 'READONLY_VIOLATION') return '只读任务中观察到未确认被拦截的工具活动，任务按失败处理。';
+  if (code === 'READONLY_VIOLATION') return '只读任务中，agy 报告禁止的工具执行成功。请核对工作区变更。';
   return describeExitCode(result.processExitCode) ?? null;
 }
 // 只给已经启动并取得会话、且进程已确认停止的失败任务生成续接示例；工作目录用原提交目录。
-const noResume = ['PROCESS_TERMINATION_UNCONFIRMED', 'LEASE_RELEASE_FAILED', 'CLI_CONTENT_FILTERED', 'WORKSPACE_BUSY'];
+const noResume = ['PROCESS_TERMINATION_UNCONFIRMED', 'LEASE_RELEASE_FAILED', 'CLI_CONTENT_FILTERED', 'WORKSPACE_BUSY',
+  'READONLY_VIOLATION', 'READONLY_GUARD_UNAVAILABLE'];
 function resumeExample(result: TaskResult): string | null {
   if (result.status === 'RUNNING' || result.status === 'SUCCESS' || !result.conversationId || !result.workspaceDir
     || !result.executionStarted || noResume.includes(result.errorCode ?? '')) return null;

@@ -7,6 +7,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { runDoctor, type DoctorReport } from '../src/utils/doctor.js';
+import { ensureReadonlyGuard, READONLY_PLUGIN } from '../src/utils/readonly-guard.js';
 
 const root = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'agy-doctor-'));
 test.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -26,7 +27,9 @@ test('doctor passes every check without starting a model', async () => {
   await withEnv({ ANTIGRAVITY_MCP_STATE_HOME: state, TEST_AGY_VERSION: 'agy 1.3.0', TEST_MODEL_STARTS: starts, ANTIGRAVITY_SKIP_VERSION_CHECK: undefined }, async () => {
     const report = await runDoctor({ cliPath: process.execPath, cliArgsPrefix: [fakeCli('ok')], platform: 'win32', languageMode: () => 'FullLanguage\r\n' });
     assert.equal(report.ok, true, JSON.stringify(report));
-    assert.deepEqual(report.checks.map(item => item.name), ['agy', 'config', 'stateDir', 'powershell']);
+    assert.deepEqual(report.checks.map(item => item.name), ['agy', 'readonlyGuard', 'config', 'stateDir', 'powershell']);
+    assert.equal(check(report, 'readonlyGuard').skipped, true);
+    assert.equal(check(report, 'readonlyGuard').detail.status, 'not_installed');
     assert.equal(check(report, 'agy').detail.version, '1.3.0');
     assert.equal(typeof check(report, 'config').detail.defaultModel, 'string');
     assert.equal(typeof check(report, 'config').detail.defaultEffort, 'string');
@@ -52,6 +55,34 @@ test('doctor reports unsupported agy, constrained PowerShell and unwritable stat
     const unreadable = await runDoctor({ cliPath: process.execPath, cliArgsPrefix: [fakeCli('throws')], platform: 'win32', languageMode: () => { throw new Error('blocked'); } });
     assert.equal(check(unreadable, 'powershell').ok, false); assert.match(String(check(unreadable, 'powershell').detail.error), /blocked/);
   });
+});
+
+test('doctor inspects the managed guard and CLI hook status without installing, repairing or invoking a model', async t => {
+  const home = path.join(root, 'guard-home'), starts = path.join(root, 'guard-starts');
+  fs.mkdirSync(home); t.mock.method(os, 'homedir', () => home);
+  const cli = fakeCli('guard');
+  const probe = (plugins: string) => withEnv({ ANTIGRAVITY_MCP_STATE_HOME: home, TEST_MODEL_STARTS: starts, TEST_AGY_PLUGINS: plugins },
+    () => runDoctor({ cliPath: process.execPath, cliArgsPrefix: [cli], platform: 'linux' }));
+  assert.equal(check(await probe('[]'), 'readonlyGuard').detail.status, 'not_installed');
+  assert.deepEqual(fs.readdirSync(home), []);
+  const dir = ensureReadonlyGuard(), plugin = { name: READONLY_PLUGIN, enabled: true, path: dir, hooks: [READONLY_PLUGIN] };
+  const enabled = await probe(JSON.stringify([plugin]));
+  assert.equal(enabled.ok, true); assert.equal(check(enabled, 'readonlyGuard').detail.status, 'enabled');
+  for (const [status, entry] of [
+    ['disabled', { ...plugin, enabled: false }], ['missing_hook', { ...plugin, hooks: [] }],
+    ['not_listed', { ...plugin, path: path.join(home, 'other') }]
+  ] as const) {
+    const report = await probe(JSON.stringify([entry]));
+    assert.equal(report.ok, false); assert.equal(check(report, 'readonlyGuard').detail.status, status);
+  }
+  const unsupported = check(await probe('unsupported'), 'readonlyGuard');
+  assert.equal(unsupported.skipped, true); assert.equal(unsupported.detail.status, 'unknown');
+  const script = path.join(dir, 'guard.mjs');
+  fs.writeFileSync(script, 'changed');
+  const invalid = check(await probe(JSON.stringify([plugin])), 'readonlyGuard');
+  assert.equal(invalid.ok, false); assert.equal(invalid.detail.status, 'invalid_files');
+  assert.equal(fs.readFileSync(script, 'utf8'), 'changed');
+  assert(!fs.existsSync(starts));
 });
 
 test('doctor reports a missing agy path', async () => {

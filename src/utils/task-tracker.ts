@@ -5,7 +5,7 @@ import { logger } from './logger.js';
 import crypto from 'node:crypto';
 import { saveTask, readTask, taskStamp, pruneTasks, requestCancellation, removeTaskInput, removeTemporaryOutput,
   partialFile, readPartialTail, type StoredTask, type TaskOutcome } from './task-store.js';
-import { identityState, requireSelfIdentity } from './process-identity.js';
+import { identityDiagnostic, identityState, requireSelfIdentity } from './process-identity.js';
 
 // 失败且没有正式回答（response 为空或只是错误信息）时，附上运行中保存的部分结论；成功或已有回答时不重复返回。
 export function partialOutput(id: string, result: TaskResult): Pick<TaskResult, 'partialResponse' | 'partialOutputPath'> | Record<string, never> {
@@ -160,7 +160,9 @@ export class TaskTracker {
     const owner = task.result.status === 'RUNNING' ? identityState(task.ownerPid, task.ownerCreatedAt, task.heartbeatAt) : 'EXITED';
     const running = task.result.status === 'RUNNING' && owner === 'ALIVE';
     const children = task.childPids.map(pid => identityState(pid, task.childCreatedAt?.[pid], running ? task.heartbeatAt : undefined));
-    const unknown = owner === 'UNKNOWN' || children.includes('UNKNOWN');
+    const unknownChild = children.indexOf('UNKNOWN');
+    const unknown = owner === 'UNKNOWN' || unknownChild >= 0;
+    const childPid = task.childPids[unknownChild];
     // 终态时完整文本只返回一份：成功看 response，失败且有部分结论时看 partialResponse。
     const duplicate = task.result.status === 'SUCCESS' || task.result.status !== 'RUNNING' && !!task.result.partialResponse;
     return addFailureDetails({ ...task.result, ...(running ? this.observed(task) : {}), unchanged,
@@ -168,6 +170,8 @@ export class TaskTracker {
       recentTools: unchanged ? [] : task.result.recentTools, latestText: unchanged || duplicate ? '' : task.result.latestText,
       ...(owner === 'UNKNOWN' && !task.result.errorCode ? { executionStatus: 'PROCESS_TERMINATION_UNCONFIRMED', errorCode: 'PROCESS_TERMINATION_UNCONFIRMED',
         errorMessage: '无法核对原 worker 的进程身份；会话、文件和任务记录保留。', failureStage: 'STOPPING' as const, nextAction: null } : {}),
+      ...(unknown ? { identityDiagnostic: owner === 'UNKNOWN' ? 'worker ' + identityDiagnostic(task.ownerPid, task.ownerCreatedAt)
+        : 'child ' + identityDiagnostic(childPid, task.childCreatedAt?.[childPid]) } : {}),
       managedProcess: unknown || task.result.executionStatus === 'PROCESS_TERMINATION_UNCONFIRMED' ? 'UNKNOWN'
         : children.includes('ALIVE') ? 'ALIVE' : task.result.executionStarted ? 'EXITED' : 'NOT_STARTED' });
   }

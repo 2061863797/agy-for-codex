@@ -13,7 +13,7 @@ process.env.ANTIGRAVITY_MCP_STATE_HOME = suite;
 const { captureCreatedAt, identityState, requireSelfIdentity } = await import('../src/utils/process-identity.js');
 const { TaskTracker } = await import('../src/utils/task-tracker.js');
 const { saveTask, readTask, taskFile, writeJson } = await import('../src/utils/task-store.js');
-const { normalizeResult } = await import('../src/utils/register-tool.js');
+const { normalizeResult, summarizeTask } = await import('../src/utils/register-tool.js');
 const { acquireWorkspaceLease, releaseWorkspaceLease } = await import('../src/utils/workspace-lease.js');
 const { killProcessTree, isProcessAlive } = await import('../src/utils/process-killer.js');
 const leases = path.join(suite, '.gemini', 'antigravity-mcp-leases');
@@ -113,6 +113,32 @@ test('identity read failure remains unknown, freezes elapsed time and holds the 
     assert.equal((await killProcessTree(child.pid!, stamp)).verifiedTerminated, false); assert.equal(await isProcessAlive(child.pid!), true);
   } finally { childProcess.execFileSync = original; await stop(child); if (file && fs.existsSync(file)) fs.unlinkSync(file); }
 });
+test('child identity diagnostic survives unchanged summaries without retrying or rewriting the task', { skip: process.platform !== 'win32' }, async () => {
+  const id = 'unknown-child', workspace = fixture(id), child = await sleeper(), original = childProcess.execFileSync;
+  try {
+    const pid = child.pid!, stamp = captureCreatedAt(pid)!; assert(stamp);
+    saveTask({ ...record(id, workspace), childPids: [pid], childCreatedAt: { [pid]: stamp } });
+    const before = fs.readFileSync(taskFile(id), 'utf8');
+    const tracker = new TaskTracker(), task = tracker.get(id)!;
+    assert.deepEqual(summarizeTask(tracker.report(task, true)),
+      { summary: true, taskId: id, status: 'RUNNING', revision: 0, unchanged: true });
+    let probes = 0;
+    childProcess.execFileSync = (() => {
+      probes++; throw Object.assign(new Error('do not expose the command line'), { code: 'EACCES' });
+    }) as typeof original;
+    assert.equal(identityState(pid, stamp, undefined, true), 'UNKNOWN');
+    const summary = summarizeTask(tracker.report(task, true));
+    assert('summary' in summary); assert.equal(summary.managedProcess, 'UNKNOWN');
+    assert.equal(summary.executionStatus, 'RUNNING'); assert.equal(summary.errorCode, undefined);
+    assert.match(summary.identityDiagnostic!, /child.*EACCES/);
+    assert.doesNotMatch(summary.identityDiagnostic!, /command line/);
+    assert.equal(probes, 1); assert.equal(fs.readFileSync(taskFile(id), 'utf8'), before);
+    childProcess.execFileSync = original;
+    assert.equal(identityState(pid, stamp, undefined, true), 'ALIVE');
+    assert.equal(tracker.report(task).identityDiagnostic, undefined);
+  } finally { childProcess.execFileSync = original; await stop(child); }
+});
+
 test('fresh worker heartbeats reuse a confirmed identity without spawning probes on every poll', { skip: process.platform !== 'win32' }, async () => {
   const workspace = fixture('healthy-owner'), child = await sleeper(), original = childProcess.execFileSync;
   try {

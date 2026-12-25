@@ -8,8 +8,9 @@ import { localWorkspaceStateDirectory, publishNewJson, stateHome, taskStateDirec
 import { failureCode } from './task-result.js';
 import { powershellPath } from './process-identity.js';
 import { checkWorkspaceRecords } from './workspace-lease.js';
+import { READONLY_PLUGIN, readonlyDirectory, verifyReadonlyGuard } from './readonly-guard.js';
 
-export interface DoctorCheck { name: 'agy' | 'config' | 'stateDir' | 'powershell'; ok: boolean; skipped?: boolean; detail: Record<string, unknown> }
+export interface DoctorCheck { name: 'agy' | 'config' | 'stateDir' | 'powershell' | 'readonlyGuard'; ok: boolean; skipped?: boolean; detail: Record<string, unknown> }
 export interface DoctorReport { ok: boolean; checks: DoctorCheck[] }
 export interface DoctorOptions {
   cliPath?: string; cliArgsPrefix?: string[]; platform?: NodeJS.Platform; languageMode?: () => string;
@@ -52,13 +53,44 @@ function probeTaskRecordState(parent: string): void {
   finally { fs.rmSync(file, { force: true }); fs.rmdirSync(scratch); }
 }
 
+// 首次只读任务才安装守卫。这里仅核对文件和 CLI 列表，不安装、启用或触发钩子。
+function checkReadonlyGuard(executable: string | undefined, prefix: string[]): DoctorCheck {
+  const name = 'readonlyGuard', directory = readonlyDirectory();
+  try {
+    if (!fs.lstatSync(directory, { throwIfNoEntry: false })) {
+      return { name, ok: true, skipped: true, detail: { status: 'not_installed', path: directory, note: '首次只读任务时自动准备守卫。' } };
+    }
+    verifyReadonlyGuard();
+  } catch (error) {
+    return { name, ok: false, detail: { status: 'invalid_files', path: directory, error: message(error),
+      hint: '检查文件及目录权限。版本不一致时，下次只读任务会重新生成守卫。' } };
+  }
+  const unknown: DoctorCheck = { name, ok: true, skipped: true, detail: { status: 'unknown', path: directory,
+    note: '守卫文件有效，无法从 agy plugin list --json 确认启用状态。' } };
+  if (!executable) return unknown;
+  try {
+    const plugins: unknown = JSON.parse(execFileSync(executable, [...prefix, 'plugin', 'list', '--json'],
+      { encoding: 'utf8', windowsHide: true, timeout: 5000, stdio: ['ignore', 'pipe', 'pipe'] }));
+    if (!Array.isArray(plugins)) return unknown;
+    const plugin = plugins.find(item => item?.name === READONLY_PLUGIN && typeof item.path === 'string'
+      && path.relative(directory, item.path) === '');
+    if (plugin && typeof plugin.enabled !== 'boolean') return unknown;
+    const status = !plugin ? 'not_listed' : !plugin.enabled ? 'disabled'
+      : Array.isArray(plugin.hooks) && plugin.hooks.includes(READONLY_PLUGIN) ? 'enabled' : 'missing_hook';
+    return { name, ok: status === 'enabled', detail: { status, path: directory, note: status === 'enabled'
+      ? 'agy 已启用守卫并列出钩子，实际执行仍由只读任务核对。' : '在 agy /plugin 中检查守卫路径、启用状态和待审核的钩子。' } };
+  } catch { return unknown; }
+}
+
 // Preflight never calls a model or creates a task/session or persistent state directory.
 export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorReport> {
   const checks: DoctorCheck[] = [];
+  let checkedCli: string | undefined;
   try {
     const executable = options.cliPath ?? getAgyExecutablePath();
     try {
       const version = await ensureAgyVersion(executable, options.cliArgsPrefix ?? []);
+      checkedCli = executable;
       checks.push({ name: 'agy', ok: true, detail: { path: executable, version: version ?? null, minimum: MIN_AGY_VERSION,
         versionCheckSkipped: version === undefined } });
     } catch (error) {
@@ -66,6 +98,7 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
         errorCode: (error as { code?: string }).code ?? 'AGY_VERSION_UNREADABLE', error: message(error) } });
     }
   } catch (error) { checks.push({ name: 'agy', ok: false, detail: { errorCode: 'AGY_NOT_FOUND', error: message(error) } }); }
+  checks.push(checkReadonlyGuard(checkedCli, options.cliArgsPrefix ?? []));
 
   const configPath = process.env.ANTIGRAVITY_CONFIG_PATH ?? fileURLToPath(new URL('../../config.json', import.meta.url));
   try {

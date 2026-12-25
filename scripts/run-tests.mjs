@@ -13,7 +13,9 @@ const home = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-test-home-'));
 try {
   // PowerShell 的编译器在 TEMP 含不可编码字符时需要可用的 LocalApplicationData。
   if (process.platform === 'win32') fs.mkdirSync(path.join(home, 'AppData', 'Local'), { recursive: true });
-  const env = { ...process.env, HOME: home, USERPROFILE: home, ANTIGRAVITY_MCP_STATE_HOME: undefined };
+  const env = { ...process.env, HOME: home, USERPROFILE: home,
+    ANTIGRAVITY_MCP_STATE_HOME: undefined, ANTIGRAVITY_CONFIG_PATH: undefined, AGY_PATH: undefined,
+    ANTIGRAVITY_SKIP_VERSION_CHECK: undefined, ANTIGRAVITY_MCP_READONLY: undefined };
   const result = spawnSync(process.execPath, ['--test', '--test-concurrency=1', '--import', 'tsx', ...process.argv.slice(2), ...files],
     { stdio: 'inherit', windowsHide: true, env });
   if (result.error) throw result.error;

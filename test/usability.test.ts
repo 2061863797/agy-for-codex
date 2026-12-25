@@ -1,10 +1,13 @@
 import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { CliEventParser } from '../src/utils/cli-events.js';
+import { TaskProgress } from '../src/utils/task-progress.js';
 import { testTempRoot } from './helpers/temp-root.js';
 
 // 覆盖：终态等待、退出码翻译、中断后部分结论、只读守卫、进度摘要、终态去重和工具说明。
@@ -14,7 +17,7 @@ process.env.HOME = home; process.env.USERPROFILE = home;
 const { executeAgy } = await import('../src/agy-executor.js');
 const { taskTracker } = await import('../src/utils/task-tracker.js');
 const { describeExitCode, exitFailureMessage } = await import('../src/utils/exit-codes.js');
-const { evaluateToolCall, ensureReadonlyGuard, verifyReadonlyGuard, READONLY_ENV, READONLY_PLUGIN, ReadonlyAudit } = await import('../src/utils/readonly-guard.js');
+const { ensureReadonlyGuard, verifyReadonlyGuard, READONLY_ENV, READONLY_PLUGIN, ReadonlyAudit } = await import('../src/utils/readonly-guard.js');
 const { summarizeTask, normalizeResult } = await import('../src/utils/register-tool.js');
 const { createAntigravityServer } = await import('../src/server.js');
 const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
@@ -55,12 +58,49 @@ test('exit codes are translated into plain language with the raw value kept', ()
 });
 
 test('read-only guard supports native reading and search but rejects Shell and writes', () => {
+  const file = path.join(ensureReadonlyGuard(), 'guard.mjs'), log = path.join(suite, 'decision.log');
+  const invoke = (name: unknown) => {
+    const result = spawnSync(process.execPath, [file], { encoding: 'utf8', windowsHide: true,
+      env: { ...process.env, [READONLY_ENV]: log }, input: JSON.stringify({ toolCall: { name } }) });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout;
+  };
   for (const name of ['read_file', 'view_file', 'grep_search', 'list_dir', 'find_by_name', 'update_focus', 'update_steps']) {
-    assert.equal(evaluateToolCall(name), null);
+    assert.equal(invoke(name), '');
   }
-  for (const name of ['run_command', 'write_file', 'edit_file', 'write_to_file', 'replace_file_content', 'delete_file', 'call_mcp_tool', 'mystery']) {
-    assert.match(evaluateToolCall(name)!, /read_only mode/);
+  for (const name of ['run_command', 'write_file', 'edit_file', 'write_to_file', 'replace_file_content', 'delete_file', 'call_mcp_tool', 'mystery', null]) {
+    assert.equal(JSON.parse(invoke(name)).decision, 'deny');
   }
+});
+
+test('source and compiled workers accept identical versioned guard files', async () => {
+  const dir = ensureReadonlyGuard();
+  const built = await import(pathToFileURL(path.resolve('dist/utils/readonly-guard.js')).href);
+  built.verifyReadonlyGuard();
+  assert.match(JSON.parse(fs.readFileSync(path.join(dir, 'plugin.json'), 'utf8')).version, /^\d+\.\d+\.\d+$/);
+  built.ensureReadonlyGuard();
+  verifyReadonlyGuard();
+  fs.appendFileSync(path.join(dir, 'guard.mjs'), '\n// changed');
+  assert.throws(() => verifyReadonlyGuard(), /READONLY_GUARD_UNAVAILABLE/);
+  ensureReadonlyGuard();
+});
+
+test('Windows guard resolves a spaced profile to its own command or fails closed without short names', { skip: process.platform !== 'win32' }, t => {
+  const profile = fixture('profile with spaces');
+  t.mock.method(os, 'homedir', () => profile);
+  const probe = spawnSync(process.env.ComSpec ?? 'cmd.exe', ['/d', '/c', 'for %I in (.) do @echo %~fsI'],
+    { cwd: profile, encoding: 'utf8', windowsHide: true });
+  assert.equal(probe.status, 0, probe.stderr);
+  if (/[\s"&^%!()]/.test(probe.stdout.trim())) {
+    assert.throws(() => ensureReadonlyGuard(), /READONLY_GUARD_UNAVAILABLE/);
+    return;
+  }
+  const dir = ensureReadonlyGuard();
+  const hooks = JSON.parse(fs.readFileSync(path.join(dir, 'hooks.json'), 'utf8'));
+  const command = hooks[READONLY_PLUGIN].PreToolUse[0].hooks[0].command;
+  assert.doesNotMatch(command, /["\s]/);
+  assert.equal(fs.realpathSync.native(command), fs.realpathSync.native(path.join(dir, 'guard.cmd')));
+  verifyReadonlyGuard();
 });
 
 test('installed guard is neutral when inactive and denies writes when active', { skip: process.platform !== 'win32' && 'Windows 包装脚本' }, () => {
@@ -109,8 +149,9 @@ test('read_only is ask-only, sets the guard environment, and fails when a write 
   assert.equal(shell.errorCode, 'READONLY_VIOLATION'); assert.match(shell.errorMessage!, /run_command/);
   const native = await run(fixture('readonly-native'), { useReadonlyFixture: true }, { analysis: true, readOnly: true });
   assert.equal(native.status, 'SUCCESS', native.errorMessage ?? '');
-  const readOnlyAllowed = await run(fixture('readonly-read-file'), { steps: [{ step_index: 2, step_type: 'tool', tool_name: 'read_file', state: 'DONE',
-    tool_info: { parameters: { Path: 'a.txt' } } }] }, { analysis: true });
+  const readOnlyAllowed = await run(fixture('readonly-read-file'), { useReadonlyFixture: true, steps: [
+    { step_index: 2, step_type: 'tool', tool_name: 'read_file', state: 'DONE', tool_info: { parameters: { Path: 'b.txt' } } }
+  ] }, { analysis: true, readOnly: true });
   assert.equal(readOnlyAllowed.status, 'SUCCESS'); assert.equal(readOnlyAllowed.progress.filesRead, 2);
   const codingPhase = await run(fixture('coding-edit-file'), { steps: [{ step_index: 2, step_type: 'tool', tool_name: 'edit_file', state: 'ACTIVE',
     tool_info: { parameters: { Path: 'a.txt' } } }, { step_index: 2, step_type: 'tool', tool_name: 'edit_file', state: 'DONE' }] });
@@ -135,15 +176,111 @@ test('ordinary tasks accept native writes and development commands without a gua
   assert.equal(fs.readFileSync(path.join(workspace, 'result.txt'), 'utf8'), 'ok');
 });
 
+test('read-only rejects unverifiable tool updates without breaking extensions or ordinary tasks', async () => {
+  const read = { step_type: 'tool', tool_name: 'read_file', state: 'DONE' };
+  const options = { analysis: true, readOnly: true };
+  for (const step of [read, { ...read, step_index: 2, state: 'COMPLETED' }]) {
+    const result = await run(fixture('bad-step'), { useReadonlyFixture: true, steps: [step] }, options);
+    assert.equal(result.errorCode, 'READONLY_GUARD_UNAVAILABLE', JSON.stringify(step));
+  }
+  const extension = await run(fixture('future'), { useReadonlyFixture: true, unknown: true,
+    steps: [{ step_type: 'future_metadata', step_index: 2 }] }, options);
+  assert.equal(extension.status, 'SUCCESS');
+  const normal = await run(fixture('normal'), { steps: [read] });
+  assert.equal(normal.status, 'SUCCESS');
+  assert.equal(normal.progress.toolCalls, 1);
+});
+
+test('ambiguous tool shapes and conflicting terminal names cannot silently pass a read-only audit', () => {
+  const log = path.join(suite, 'ambiguous.log');
+  fs.writeFileSync(log, JSON.stringify({ conversationId: 'one', stepIdx: 1, tool: 'view_file', denied: false }));
+  for (const step of [{ step_type: 'TOOL' }, { step_type: 'tool_call' }, { tool_info: { parameters: {} } },
+    { step_type: 'tool', step_index: 1, tool_name: 'view_file', tool_info: { name: 'edit_file' } },
+    { step_type: 'tool', step_index: 1, tool_name: 'view_file', success: true, tool_info: { success: false } },
+    { step_type: 'tool', step_index: 1, tool_name: 'edit_file', success: true }]) {
+    const audit = new ReadonlyAudit(), parser = new CliEventParser(e => audit.observe(e));
+    for (const update of [view(1, 'a'), { step_index: 2, state: 'DONE', ...step }]) {
+      parser.push(JSON.stringify({ event: 'step_update', step_update: { conversation_id: 'one', ...update } }) + '\n');
+    }
+    assert.throws(() => audit.verify(log), /READONLY_GUARD_UNAVAILABLE/, JSON.stringify(step));
+  }
+});
+
+test('read-only step identity survives active updates and eviction from the progress cache', () => {
+  const log = path.join(suite, 'changed-step.log');
+  for (const count of [0, 128, 129]) for (const tool of ['read_file', 'run_command', 'view_file']) {
+    const audit = new ReadonlyAudit(), parser = new CliEventParser(e => audit.observe(e));
+    const records: string[] = [];
+    const emit = (i: number, name: string, state: string, record: boolean) => {
+      const denied = name === 'run_command';
+      parser.push(JSON.stringify({ event: 'step_update', step_update: {
+        ...view(i, 'a'), conversation_id: 'one', state, tool_name: name, success: state === 'DONE' ? !denied : undefined
+      } }) + '\n');
+      if (record) records.push(JSON.stringify({ tool: name, denied, conversationId: 'one', stepIdx: i, callId: i + name }));
+    };
+    emit(1, 'view_file', count ? 'DONE' : 'ACTIVE', tool === 'run_command');
+    for (let i = 0; i < count; i++) emit(i + 2, 'view_file', 'DONE', true);
+    emit(1, tool, 'DONE', true);
+    fs.writeFileSync(log, records.join('\n'));
+    if (tool === 'view_file') audit.verify(log);
+    else assert.throws(() => audit.verify(log), /READONLY_GUARD_UNAVAILABLE/, tool + ' after ' + count);
+  }
+});
+
+test('a late terminal result without a name still identifies the original tool after cache eviction', () => {
+  for (const gap of [0, 128, 129]) {
+    const audit = new ReadonlyAudit(), parser = new CliEventParser(e => audit.observe(e));
+    const emit = (step: object) => parser.push(JSON.stringify({ event: 'step_update', step_update: {
+      conversation_id: 'one', step_type: 'tool', step_index: 1, state: 'DONE', ...step
+    } }) + '\n');
+    emit({ tool_name: 'run_command', success: false });
+    for (let i = 0; i < gap; i++) emit(view(i + 2, 'a'));
+    emit({ success: false });
+    emit({ success: true });
+    assert.throws(() => audit.assertNoWrite(), /READONLY_VIOLATION.*run_command/, 'gap ' + gap);
+  }
+});
+
+test('16 interleaved tools count once each and require 16 matching guard records', () => {
+  const log = path.join(suite, 'parallel.log'), audit = new ReadonlyAudit(), progress = new TaskProgress();
+  const result = normalizeResult({ status: 'RUNNING', executionStatus: 'RUNNING', currentPhase: 'PREPARING' });
+  const parser = new CliEventParser(event => {
+    audit.observe(event);
+    Object.assign(result, progress.observe(event, result));
+  });
+  const emit = (index: number, state: string) => parser.push(JSON.stringify({ event: 'step_update', step_update: {
+    ...view(index, index + '.txt'), conversation_id: 'parallel', state
+  } }) + '\n');
+  const records = Array.from({ length: 16 }, (_, i) => {
+    emit(i, 'ACTIVE'); emit(i, 'ACTIVE');
+    return JSON.stringify({ conversationId: 'parallel', stepIdx: i, tool: 'view_file', denied: false, callId: String(i) });
+  });
+  for (let i = 15; i >= 0; i--) {
+    emit(i, 'DONE');
+    assert.equal(result.activeFile, i ? (i - 1) + '.txt' : null);
+  }
+  assert.equal(result.progress.toolCalls, 16); assert.equal(result.progress.filesRead, 16);
+  fs.writeFileSync(log, records.slice(1).join('\n'));
+  assert.throws(() => audit.verify(log), /READONLY_GUARD_UNAVAILABLE/);
+  fs.appendFileSync(log, '\n' + records[0]);
+  audit.verify(log);
+});
+
 test('read-only audits do not count commands and reject invalid or missing guard evidence', () => {
   const log = path.join(suite, 'readonly-audit.log');
   const audit = new ReadonlyAudit();
   audit.verify(log); // No tool invoked.
+  const invalid = JSON.stringify({ tool: 'edit_file', denied: false });
+  fs.writeFileSync(log, invalid);
+  assert.throws(() => audit.verify(log), /READONLY_GUARD_UNAVAILABLE/);
+  fs.unlinkSync(log);
   audit.observe({ kind: 'tool_end', tool: 'view_file', stepId: '1', success: true });
   assert.throws(() => audit.verify(log), /READONLY_GUARD_UNAVAILABLE/);
   fs.writeFileSync(log, JSON.stringify({ tool: 'view_file', denied: false }) + '\n');
   audit.verify(log);
-  fs.appendFileSync(log, '{"tool":');
+  fs.appendFileSync(log, invalid + '\n');
+  assert.throws(() => audit.verify(log), /READONLY_GUARD_UNAVAILABLE/);
+  fs.writeFileSync(log, '{"tool":');
   assert.throws(() => audit.verify(log), /READONLY_GUARD_UNAVAILABLE/);
   audit.observe({ kind: 'tool_end', tool: 'run_command', stepId: '2', success: false });
   audit.assertNoWrite();
@@ -196,11 +333,57 @@ test('a documented guard denial plus its matching blocked step preserves an ordi
   assert.equal(result.status, 'SUCCESS', result.errorMessage ?? '');
 });
 
+test('a confirmed violation on a repeated terminal step outranks its earlier guard denial', async () => {
+  const result = await run(fixture('denial-replay'), { useReadonlyFixture: true, simulateGuardDenial: true,
+    steps: [{ step_index: 2, step_type: 'tool', state: 'DONE', tool_name: 'run_command', success: true }] },
+  { analysis: true, readOnly: true });
+  assert.equal(result.errorCode, 'READONLY_VIOLATION');
+  assert.equal(result.progress.toolCalls, 2);
+  assert.equal(result.resumeExample, null);
+});
+
+for (const reason of ['CANCELLED', 'TIMEOUT']) {
+  test('a confirmed violation survives a later interruption by ' + reason, async () => {
+    const started = await run(fixture('violation-stop'), { hang: true,
+      steps: [{ step_index: 2, step_type: 'tool', state: 'DONE', tool_name: 'edit_file', success: true }] },
+    { analysis: true, readOnly: true, asyncMode: true });
+    const id = started.taskId!, until = Date.now() + 15000;
+    try {
+      let current = taskTracker.get(id)!.result;
+      while (!current.recentTools.some(tool => tool.tool === 'edit_file' && tool.success)
+          && current.status === 'RUNNING' && Date.now() < until) {
+        await taskTracker.waitForRevision(id, current.revision, until - Date.now());
+        current = taskTracker.get(id)!.result;
+      }
+      assert(current.recentTools.some(tool => tool.tool === 'edit_file' && tool.success));
+      const result = taskTracker.report((await taskTracker.cancel(id, reason))!);
+      assert.equal(result.errorCode, 'READONLY_VIOLATION');
+      assert.equal(result.status, 'ERROR'); assert.equal(result.managedProcess, 'EXITED');
+      assert.match(result.errorMessage!, new RegExp(reason));
+      assert.match(result.nextAction!, /workspaceChangeSummary/); assert.equal(result.resumeExample, null);
+    } finally { await taskTracker.cancel(id); }
+  });
+}
+
 test('a missing read-only log does not hide an explicit CLI quota failure', async () => {
-  const result = await run(fixture('readonly-quota'), { error: 'Quota exhausted for Gemini Models' },
+  const result = await run(fixture('readonly-quota'), { error: 'Quota exhausted for Gemini Models',
+    steps: [{ step_type: 'tool', state: 'DONE', tool_name: 'read_file' }] },
     { analysis: true, readOnly: true });
   assert.equal(result.errorCode, 'CLI_QUOTA_EXHAUSTED');
   assert.equal(result.failureStage, 'CLI');
+});
+
+test('a final conversation conflict cannot hide a confirmed read-only violation', async () => {
+  const workspace = fixture('conflicting-session'), other = fixture('other');
+  const { sessionManager } = await import('../src/utils/session-manager.js');
+  const id = crypto.randomUUID();
+  sessionManager.save(id, other);
+  const step_update = { step_index: 8, step_type: 'tool', tool_name: 'edit_file', state: 'DONE', success: true };
+  const result = await run(workspace, { silent: true, rawOutput: JSON.stringify({ event: 'step_update', step_update }) + '\n',
+    resultConversationId: id }, { analysis: true, readOnly: true });
+  assert.equal(result.errorCode, 'READONLY_VIOLATION');
+  assert.notEqual(result.conversationId, id);
+  assert.equal(sessionManager.resolve(id, other).workspaceDir, fs.realpathSync.native(other));
 });
 
 test('read-only checks include the final unterminated NDJSON line', async () => {

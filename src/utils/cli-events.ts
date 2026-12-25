@@ -1,13 +1,13 @@
 import { StringDecoder } from 'node:string_decoder';
 
-export interface CliProgressEvent { kind: 'initialization' | 'tool_start' | 'tool_update' | 'tool_end' | 'response' | 'upstream'; conversationId?: string; permissionMode?: string; tool?: string; file?: string; command?: string; success?: boolean; stepIndex?: number; stepId?: string; toolConversationId?: string; textDelta?: string }
+export interface CliProgressEvent { kind: 'initialization' | 'tool_start' | 'tool_update' | 'tool_end' | 'tool_unidentified' | 'response' | 'upstream'; conversationId?: string; permissionMode?: string; tool?: string; file?: string; command?: string; success?: boolean; stepIndex?: number; stepId?: string; toolConversationId?: string; textDelta?: string }
 const resultStatuses = ['SUCCESS', 'ERROR', 'CANCELED', 'CANCELLED', 'INTERRUPTED', 'INVALID', 'WAITING', 'RUNNING'] as const;
 export interface CliResultEnvelope { status: typeof resultStatuses[number]; response: string; conversation_id?: string; usage?: Record<string, unknown>; usageScope?: 'session' | 'unknown'; error?: string; duration_seconds?: number; command?: { name: string; data: Record<string, unknown> } }
 const object = (value: unknown): Record<string, unknown> | undefined => value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
 export class CliEventParser {
   private decoder = new StringDecoder('utf8');
   private pending = '';
-  private steps = new Map<string, { progress: CliProgressEvent; ended: boolean }>();
+  private steps = new Map<string, CliProgressEvent>();
   private conversation = '';
   private responseStep?: { index: number; ended: boolean };
   public envelope?: CliResultEnvelope;
@@ -102,13 +102,24 @@ export class CliEventParser {
   private toolSuccess(event: Record<string, unknown>, info: Record<string, unknown> = {}): boolean | undefined {
     const output = object(info.output), records = [event, info, ...(output ? [output] : [])];
     const hasError = (value: unknown) => value !== undefined && value !== null && value !== false && value !== '';
-    if (/^(ERROR|FAILED|FAILURE|CANCELLED|CANCELED)$/.test(String(event.state)) || records.some(item => hasError(item.error) || item.success === false || item.is_error === true || item.isError === true || item.status === 'ERROR')) return false;
-    if (records.some(item => item.success === true || item.is_error === false || item.isError === false || item.status === 'SUCCESS')) return true;
+    const failed = /^(ERROR|FAILED|FAILURE|CANCELLED|CANCELED)$/.test(String(event.state))
+      || records.some(item => hasError(item.error) || item.success === false || item.is_error === true || item.isError === true || item.status === 'ERROR');
+    const succeeded = records.some(item => item.success === true || item.is_error === false || item.isError === false || item.status === 'SUCCESS');
+    if (failed && succeeded) this.unknownStep(event);
+    if (failed) return false;
+    if (succeeded) return true;
     // DONE 和普通输出摘要只证明步骤结束，不能单独证明读取成功。
     return undefined;
   }
+  private unknownStep(step: Record<string, unknown> | undefined): void {
+    this.unknownEventCount++;
+    // 不猜测步骤编号或结果。让只读审计知道有未能核实的工具活动，其他扩展事件仍可忽略。
+    if ((typeof step?.step_type === 'string' && /^tool(?:_call)?$/i.test(step.step_type)) || step?.tool_name || object(step?.tool_info)) {
+      this.onEvent({ kind: 'tool_unidentified' });
+    }
+  }
   private step(step: Record<string, unknown> | undefined): void {
-    if (!step || !Number.isSafeInteger(step.step_index) || Number(step.step_index) < 0) { this.unknownEventCount++; return; }
+    if (!step || !Number.isSafeInteger(step.step_index) || Number(step.step_index) < 0) return this.unknownStep(step);
     this.identifyConversation(step.conversation_id); if (this.protocolError) return;
     if (step.step_type === 'agent_response') {
       const index = Number(step.step_index);
@@ -120,21 +131,28 @@ export class CliEventParser {
     }
     if (step.step_type === 'system_message' || step.step_type === 'finish' || step.step_type === 'checkpoint') { this.onEvent({ kind: 'upstream', stepIndex: Number(step.step_index) }); return; }
     if (step.step_type === 'user_input') return;
-    if (step.step_type !== 'tool' || typeof step.state !== 'string' || !['ACTIVE', 'DONE', 'ERROR', 'FAILED', 'FAILURE', 'CANCELLED', 'CANCELED'].includes(step.state)) { this.unknownEventCount++; return; }
+    if (step.step_type !== 'tool' || typeof step.state !== 'string' || !['ACTIVE', 'DONE', 'ERROR', 'FAILED', 'FAILURE', 'CANCELLED', 'CANCELED'].includes(step.state)) return this.unknownStep(step);
     const key = String(step.conversation_id ?? this.conversation) + ':' + step.step_index, previous = this.steps.get(key);
-    if (previous?.ended) return;
     const info = object(step.tool_info) ?? {}, input = object(info.parameters) ?? {};
+    if (typeof step.tool_name === 'string' && typeof info.name === 'string' && step.tool_name !== info.name) return this.unknownStep(step);
+    const tool = (typeof step.tool_name === 'string' ? step.tool_name : typeof info.name === 'string' ? info.name : previous?.tool)?.slice(0, 128);
+    const ended = step.state !== 'ACTIVE', success = ended ? this.toolSuccess(step, info) : undefined;
+    // 重复的终态可以去重，但后续明确的执行结果仍须交给审计。
+    if (previous?.kind === 'tool_end') {
+      if (tool !== previous.tool || success !== undefined && previous.success !== undefined && success !== previous.success) {
+        this.onEvent({ kind: 'tool_unidentified', stepId: key, tool, success });
+        return;
+      }
+      if (success === undefined || success === previous.success) return;
+    }
     const field = (...keys: string[]) => keys.map(name => input[name]).find((value): value is string => typeof value === 'string' && value.length > 0);
-    const progress: CliProgressEvent = { kind: 'tool_start', stepIndex: Number(step.step_index), stepId: key,
+    const progress: CliProgressEvent = { kind: ended ? 'tool_end' : previous ? 'tool_update' : 'tool_start', stepIndex: Number(step.step_index), stepId: key,
       toolConversationId: this.conversation || undefined,
-      tool: (typeof step.tool_name === 'string' ? step.tool_name : typeof info.name === 'string' ? info.name : previous?.progress.tool)?.slice(0, 128),
-      file: (field('Path', 'AbsolutePath', 'TargetFile', 'file_path', 'path') ?? previous?.progress.file)?.slice(0, 32767),
-      command: (field('CommandLine', 'command') ?? previous?.progress.command)?.slice(0, 2048) };
-    const ended = step.state !== 'ACTIVE';
-    this.steps.set(key, { progress, ended });
+      tool, success,
+      file: (field('Path', 'AbsolutePath', 'TargetFile', 'file_path', 'path') ?? previous?.file)?.slice(0, 32767),
+      command: (field('CommandLine', 'command') ?? previous?.command)?.slice(0, 2048) };
+    this.steps.set(key, progress);
     if (this.steps.size > 128) this.steps.delete(this.steps.keys().next().value!);
-    if (ended) this.onEvent({ ...progress, kind: 'tool_end', success: this.toolSuccess(step, info) });
-    else if (!previous) this.onEvent(progress);
-    else if (progress.tool !== previous.progress.tool || progress.file !== previous.progress.file || progress.command !== previous.progress.command) this.onEvent({ ...progress, kind: 'tool_update' });
+    if (ended || !previous || tool !== previous.tool || progress.file !== previous.file || progress.command !== previous.command) this.onEvent(progress);
   }
 }

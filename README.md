@@ -51,11 +51,12 @@ npm run build
 node dist/index.js --doctor
 ```
 
-输出 JSON；全部通过时退出码为 0，任一项失败时为 1。只运行一次 `agy --version`，不调用模型，也不创建任务。
+输出 JSON。有失败项时退出码为 1，否则为 0。自检会检查 `agy --version`，守卫已安装且文件校验通过时还会查询 `agy plugin list --json`。自检不调用模型、不创建任务，也不会安装或修复插件。
 
 | 检查项 | 内容 |
 | --- | --- |
 | `agy` | 能否找到 agy，版本是否满足最低要求 |
+| `readonlyGuard` | 核对守卫文件、插件路径、启用状态和钩子。首次只读任务前可能为 `not_installed`，CLI 无法列出插件时为 `unknown`，这两种情况会标为跳过。实际钩子执行情况由只读任务核对 |
 | `config` | 配置文件能否读取，打印默认模型、推理强度和自动审批设置 |
 | `stateDir` | 状态目录能否写入 |
 | `powershell` | 仅 Windows：语言模式是否为 `FullLanguage`（受限模式下无法启动任务） |
@@ -193,6 +194,8 @@ MCP 在任务完成时**不会**主动通知调用方（上面的 Claude Code �
 
 仍在运行时返回进度摘要（`progress`：已读文件数、已运行命令数、工具调用数、已用时间、阶段；以及粗粒度版本号 `progressRevision`），用同样参数再查一次即可；任务结束时直接返回完整结果。Codex 没有调大该 MCP 的 `tool_timeout_sec`（默认约 60 秒）时，`wait_ms` 用 50000 以内，避免撞上客户端超时。
 
+Windows 上如果无法确认进程身份，`managedProcess` 会显示 `UNKNOWN`。即使进度没有变化，摘要也会保留进度和可用的 `identityDiagnostic`，区分 worker 与子进程，标明缺少创建时间或探测失败原因。此时请继续查询原任务。
+
 ### 取消
 
 ```json
@@ -220,7 +223,9 @@ MCP 在任务完成时**不会**主动通知调用方（上面的 Claude Code �
 { "name": "antigravity_status", "arguments": {} }
 ```
 
-返回各模型组的剩余比例和重置时间。不启动模型，也不创建任务。查询失败表示额度未知，不代表额度为零。
+返回各模型组的剩余比例（`remaining_fraction`）或剩余次数（`remaining_amount`）和重置时间。比例低至 10% 或剩余次数为 0 时会提示。两项均缺失或查询失败时额度未知。不启动模型，也不创建任务。
+
+任务失败时优先看 agy 的正式错误。单独的 HTTP 429 或每分钟限流不会被判为额度耗尽。只有正式错误缺少明确判断依据时，才参考标准错误输出中最后一条相关诊断。
 
 ## 参数
 
@@ -280,7 +285,7 @@ MCP 在任务完成时**不会**主动通知调用方（上面的 Claude Code �
 - **`SUCCESS` 只表示 agy 调用成功，不代表成果正确。** 调用方仍需检查改动并运行测试。
 - 失败时结果附带 `errorCode`、`failureStage`、`errorMessage` 和建议操作 `nextAction`，已取得的响应和会话都会保留。
 - `exitReason` 用人话说明失败原因，例如 `0x40010004`（1073807364）表示 agy 被外部强制结束、`0xC000013A` 表示收到 Ctrl+C 或窗口被关闭、`TIMEOUT` 表示执行期限到期；`errorMessage` 同时保留原始退出码。
-- 已启动并取得会话的失败任务带 `resumeExample`：一条可直接照抄的续接调用（原工作目录 + 原 `conversation_id`）。
+- 适合续接的失败任务会返回 `resumeExample`，包含原工作目录和 `conversation_id`。只读违规或核验失败时不提供续接示例，请先检查工作区和守卫。
 - **中断后保留成果**：运行期间 agy 输出的全部文字会持续写入状态目录下的 `<taskId>.partial.md`。进程被结束、没有正式回答时，结果在 `partialResponse` 中给出最后约 8000 字（含已读文件和已运行命令清单），`partialOutputPath` 指向完整文件。agy 只读文件、还没写出文字时，部分结论可能很少，这时靠续接恢复。
 - 运行中的结果显示当前阶段、正在使用的工具、文件和命令、最近 5 次工具操作、累计进度（`progress`）以及模型输出的最新片段（`latestText`）。完整回答在 `response` 中；任务结束后 `latestText` 不再重复返回。
 - 同步调用时，如果客户端请求了进度通知，服务会在阶段变化时发送，并每 60 秒重复发送一次（消息含 `taskId` 和已用时间）。客户端中断等待时，可以用这个 `taskId` 继续查询。
@@ -289,7 +294,8 @@ MCP 在任务完成时**不会**主动通知调用方（上面的 Claude Code �
 ## 安全与运行边界
 
 - **默认自动审批**：agy 执行命令和写文件不再逐项确认（相当于 agy 的 `--dangerously-skip-permissions`，同时启用 `--sandbox`）。需要逐项确认时传 `auto_approve: false`，或在配置中设置 `defaultAutoApprove: false`。
-- **只读模式**：仅 `antigravity_ask` 支持 `read_only: true`。只使用 AGY 自带的读文件、搜索和进度工具；PreToolUse 钩子实际运行时会拒绝全部终端命令（包括 `git status`、`rg` 和 `Get-Content`），以及编辑、写入与未明确允许的工具。MCP 在 `~/.gemini/config/plugins/antigravity-mcp-readonly/` 准备守卫，直接使用 AGY 或普通委派时它不改变行为。**这不是系统级权限**：宿主可能不执行钩子或在钩子执行错误时继续；观察到执行成功的禁止工具，或禁止步骤只有普通错误、未结束、无法与同一会话和步骤的明确拒绝对应，或工具运行但审计缺失/损坏时，不报告只读成功（`READONLY_VIOLATION` / `READONLY_GUARD_UNAVAILABLE`），也不自动回滚。必须强制无写入时，应另用操作系统的只读挂载或写保护。
+- **只读模式**仅用于 `antigravity_ask`。传入 `read_only: true` 后，只允许 AGY 原生读取、搜索和进度工具。MCP 在 `~/.gemini/config/plugins/antigravity-mcp-readonly/` 准备守卫。守卫只在这类任务中生效，`PreToolUse` 钩子会拒绝全部终端命令（包括 `git status`、`rg` 和 `Get-Content`）、编辑、写入和未明确允许的工具。
+- **只读结果核验**会检查工具事件和守卫日志。agy 明确报告禁止工具执行成功时，即使同一步骤先前被拒绝，或任务随后被取消、超时，确认进程停止后仍会报 `READONLY_VIOLATION`。同一步骤的名称或结果相互矛盾、工具无法识别、守卫记录缺失或损坏、禁止步骤无法对应到明确拒绝时，任务不能以只读成功结束（`READONLY_GUARD_UNAVAILABLE`）。宿主可能跳过钩子或在钩子出错后继续执行，MCP 不会自动回滚。必须强制禁止写入时，请使用操作系统的只读挂载或写保护。
 - **不传 `read_only` 的 `ask` 不是只读保护**：它只靠提示词要求 agent 不改文件。能完整取得 git 快照时，结果会附带 `workspaceChanged`；有变化时，`workspaceChangeSummary` 列出最多 20 个仓库根目录相对路径。检查包括 HEAD、暂存内容，以及已有脏文件和未跟踪文件的内容变化；Git 忽略的文件不在检查范围内。无法完整读取时省略这些字段，不能据此认为目录没有变化。这只说明运行期间工作区有变化，不能确定是 agent 改的（你或编辑器也可能同时在改）。这项检查不拦截也不回滚。
 - **直接在真实目录执行**：同一目录及其父子目录同一时间只能跑一个任务，不同目录可以并行。父 Agent 和外部编辑器仍可写入。委派期间请避免同时修改相同的文件，任务结束后再核对差异和运行测试。
 - **禁止作为工作目录**：磁盘根目录、用户主目录本身（子目录可以）、Windows 系统目录和 Program Files，以及 POSIX 的 `/etc`、`/usr`、`/bin`、`/sbin`、`/lib`、`/var`、`/System`、`/Library`、`/private` 及其子目录。临时目录位于这些目录下时同样禁止；例如 macOS 的 `/private/var`。判断基于真实路径，符号链接无法绕过。
@@ -387,7 +393,7 @@ npm ci
 npm run check
 ```
 
-用 `npm test -- --test-name-pattern "关键词"` 跑定向测试。测试入口会为 worker 创建临时主目录，隔离 agy 插件和任务状态。直接用 `node --test` 调用测试文件会绕过这一层隔离。插件 ZIP 仅裁剪运行时内的 TypeScript 文件和源码映射，本地构建及 npm 包仍保留声明和映射。
+用 `npm test -- --test-name-pattern "关键词"` 跑定向测试。测试入口会为 worker 创建临时主目录，隔离 agy 插件、任务状态和用户的 `ANTIGRAVITY_CONFIG_PATH`。直接用 `node --test` 调用测试文件会绕过这一层隔离。插件 ZIP 仅裁剪运行时内的 TypeScript 文件和源码映射，本地构建及 npm 包仍保留声明和映射。
 
 `check` 依次执行构建、测试代码类型检查和全部回归测试。测试使用假的 agy，不调用真实模型。Windows 是主要验证平台，部分仅适用于 POSIX 的用例在 Windows 上会跳过。
 

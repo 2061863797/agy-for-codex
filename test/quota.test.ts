@@ -39,6 +39,43 @@ test('unknown quota is never invented as zero and invalid fractions are rejected
   assert(!quota.warnings.some(text => text.includes('Gemini Models')));
   assert.throws(() => quotaSnapshot(data(-1)));
 });
+test('count quotas preserve zero, positive and unknown amounts without inventing a percentage', () => {
+  const bucket = { id: 'count', name: 'Requests', window: '5h', reset_time: '2050-10-08T14:09:09Z' };
+  const snapshot = (remaining_amount?: number | null) => quotaSnapshot({ groups: [
+    { name: 'Count group', buckets: [{ ...bucket, remaining_amount }] }
+  ] });
+  for (const amount of [undefined, null, 19, 0]) {
+    const { groups, warnings } = snapshot(amount);
+    assert.equal(groups[0].buckets[0].remaining_amount, amount);
+    assert.equal(groups[0].buckets[0].remaining_fraction, null);
+    assert.equal(warnings.length, amount === 0 ? 1 : 0);
+    if (amount === 0) {
+      assert.match(warnings[0], /0 次.*2050-10-08/);
+      assert.doesNotMatch(warnings[0], /%/);
+    }
+  }
+  assert.throws(() => snapshot(-1));
+});
+test('explicit quota codes and rolling limits are distinguished from transient rate limits', () => {
+  for (const error of ['NON_RETRYABLE_QUOTA_EXCEEDED', '429 Too Many Requests: NON_RETRYABLE_QUOTA_EXCEEDED',
+    '5-hour usage limit reached', '5-hour usage limit reached. Select another model.']) {
+    assert.equal(isQuotaExhaustion(error), true, error);
+  }
+  for (const error of ['RETRYABLE_QUOTA_EXCEEDED', 'QUOTA_EXCEEDED per minute', '5-hour usage limit not reached',
+    'HTTP 429', 'Too Many Requests', 'API capacity exhausted']) assert.equal(isQuotaExhaustion(error), false, error);
+});
+test('the final quota or rate-limit diagnostic takes precedence over earlier retries', () => {
+  assert.equal(isQuotaExhaustion('HTTP 429: too many requests\r\nQuota exhausted until refresh\nat client'), true);
+  assert.equal(isQuotaExhaustion('capacity unavailable\n余额不足'), true);
+  assert.equal(isQuotaExhaustion('daily limit reached\nQuota exceeded per minute'), false);
+  assert.equal(isQuotaExhaustion('Quota exhausted\nHTTP 429'), false);
+  assert.equal(isQuotaExhaustion('HTTP 429: Too many requests', 'Quota exhausted'), false);
+  assert.equal(isQuotaExhaustion('RETRYABLE_QUOTA_EXCEEDED', 'Quota exhausted'), false);
+  assert.equal(isQuotaExhaustion('Upstream request failed', 'Quota exhausted'), true);
+  for (const reason of ['Insufficient AI credits', 'daily limit reached', '配额已耗尽', 'Quota exhausted']) {
+    assert.equal(isQuotaExhaustion('HTTP 429 Too Many Requests: ' + reason), true, reason);
+  }
+});
 test('native read-only quota result supports Chinese chunks and zero conversation without relaxing task results', () => {
   const command = { name: 'usage', data: data() }, quota = new CliEventParser(undefined, undefined, 'usage');
   const bytes = Buffer.from(JSON.stringify({ event: 'command_result', command }) + '\n' + JSON.stringify({ event: 'result', result: {

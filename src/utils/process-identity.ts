@@ -3,22 +3,27 @@ import path from 'node:path';
 
 export type IdentityState = 'ALIVE' | 'EXITED' | 'UNKNOWN';
 export const powershellPath = path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-const cache = new Map<number, { createdAt?: string; checkedAt: number }>();
+const cache = new Map<number, { createdAt?: string; checkedAt: number; failure?: string }>();
 let selfCreatedAt: string | undefined;
 export function pidExists(pid: number): boolean {
   if (!Number.isSafeInteger(pid) || pid <= 0) return false;
   try { process.kill(pid, 0); return true; }
   catch (error) { return (error as NodeJS.ErrnoException).code !== 'ESRCH'; }
 }
-export function rememberIdentity(pid: number, createdAt?: string): void {
-  cache.delete(pid); cache.set(pid, { createdAt, checkedAt: Date.now() });
+export function rememberIdentity(pid: number, createdAt?: string, failure?: string): void {
+  cache.delete(pid); cache.set(pid, { createdAt, checkedAt: Date.now(), failure });
   if (cache.size > 1024) cache.delete(cache.keys().next().value!);
   if (pid === process.pid && createdAt) selfCreatedAt = createdAt;
+}
+// 只描述刚刚判为 UNKNOWN 的那次核对，不额外探测，也不返回 PowerShell 命令或输出。
+export function identityDiagnostic(pid: number, expected?: string): string {
+  const reason = expected ? cache.get(pid)?.failure ?? 'PROBE_UNAVAILABLE' : 'MISSING_CREATION_TIME';
+  return 'pid=' + pid + ' ' + reason;
 }
 export function captureCreatedAt(pid: number, onDiagnostic?: (message: string) => void): string | undefined {
   if (process.platform !== 'win32' || !pidExists(pid)) return undefined;
   if (pid === process.pid && selfCreatedAt) return selfCreatedAt;
-  let createdAt: string | undefined;
+  let createdAt: string | undefined, failure: string | undefined;
   onDiagnostic?.('Windows identity read started: ' + pid);
   try {
     const output = childProcess.execFileSync(powershellPath, ['-NoProfile', '-NonInteractive', '-Command',
@@ -26,12 +31,17 @@ export function captureCreatedAt(pid: number, onDiagnostic?: (message: string) =
     { windowsHide: true, encoding: 'utf8', timeout: 5000, maxBuffer: 8192, stdio: ['ignore', 'pipe', onDiagnostic ? 'pipe' : 'ignore'],
       env: { ...process.env, AGY_IDENTITY_PID: String(pid) } }).trim();
     if (/^[0-9]{1,30}$/.test(output)) createdAt = output;
-    else onDiagnostic?.('Windows identity read returned invalid output: ' + output.slice(-8192));
+    else {
+      failure = 'INVALID_OUTPUT';
+      onDiagnostic?.('Windows identity read returned invalid output: ' + output.slice(-8192));
+    }
   } catch (error) {
     // 存活但无法取得创建标识时，必须保持 UNKNOWN；诊断不改变身份判定。
+    const { code, status } = error as NodeJS.ErrnoException & { status?: number };
+    failure = code && /^[A-Z0-9_]{1,48}$/.test(code) ? code : Number.isInteger(status) ? 'EXIT_' + status : 'PROBE_FAILED';
     onDiagnostic?.('Windows identity read failed: ' + String(error));
   }
-  rememberIdentity(pid, createdAt);
+  rememberIdentity(pid, createdAt, failure);
   return createdAt;
 }
 export function knownCreatedAt(pid: number): string | undefined {

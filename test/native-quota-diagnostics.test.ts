@@ -11,12 +11,21 @@ import path from 'node:path';
 import { queryNativeQuota } from '../src/utils/native-quota.js';
 import { QuotaResultSchema } from '../src/utils/register-tool.js';
 
+test('native quota distinguishes an expired deadline from a cancellation before launch', async () => {
+  for (const [reason, expected] of [['TIMEOUT', 'TIMEOUT'], [new DOMException('expired', 'TimeoutError'), 'TIMEOUT'],
+    ['CANCELLED', 'CANCELLED'], ['untrusted reason', 'CANCELLED']] as const) {
+    const result = await queryNativeQuota(process.execPath, [], { cwd: process.cwd(), signal: AbortSignal.abort(reason) });
+    assert.equal(result.errorCode, expected); assert.equal(result.errorMessage, expected);
+  }
+});
+
 test('native quota retains stop diagnostics in its existing error message without retry', async t => {
   const temporaryRoot = fs.realpathSync.native(os.tmpdir());
   const directory = fs.mkdtempSync(path.join(temporaryRoot, 'agy-quota-diagnostic-'));
   const previousHome = process.env.ANTIGRAVITY_MCP_STATE_HOME;
   process.env.ANTIGRAVITY_MCP_STATE_HOME = directory;
   let calls = 0;
+  let controller: AbortController | undefined;
   const diagnostic = 'AGY_MCP_STOP_DIAGNOSTIC: AGY_MCP_STOP_STAGE=CIM_ENUMERATION';
   const command = { name: 'usage', data: { groups: [] } };
   const version = () => { throw new Error('Expected the promisified version check'); };
@@ -33,6 +42,7 @@ test('native quota retains stop diagnostics in its existing error message withou
         status: 'SUCCESS', response: 'fixture quota', conversation_id: '', command
       } }) + '\n'));
       child.stderr.emit('data', Buffer.from('AGY_MCP_JOB_FAILURE: fixture stop unconfirmed\n' + diagnostic));
+      controller?.abort('CANCELLED');
       child.emit('close', 0);
     });
     return child;
@@ -48,6 +58,10 @@ test('native quota retains stop diagnostics in its existing error message withou
     assert.equal(calls, 1);
     assert.deepEqual(QuotaResultSchema.parse(result), result);
     assert(!('stderrTail' in result));
+    controller = new AbortController();
+    const interrupted = await queryNativeQuota(process.execPath, [], { cwd: directory, signal: controller.signal });
+    assert.equal(interrupted.errorCode, 'PROCESS_TERMINATION_UNCONFIRMED');
+    assert(interrupted.errorMessage!.includes(diagnostic)); assert.equal(calls, 2);
   } finally {
     childProcess.execFile = originalExec;
     t.mock.restoreAll();

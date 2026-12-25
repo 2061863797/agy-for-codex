@@ -15,21 +15,10 @@ const READ_TOOLS = ['read_file', 'view_file', 'view_file_outline', 'view_code_it
   'search_in_file', 'read_url_content', 'search_web', 'command_status', 'read_terminal', 'read_resource', 'list_resources', 'task_boundary', 'notify_user',
   'update_focus', 'update_steps'];
 
-// 判定一次工具调用；返回 null 表示放行（不输出），字符串为拒绝原因。
-// 该函数会被序列化进守卫脚本独立运行，依赖的读取工具列表一起写入脚本。
-export function evaluateToolCall(name: unknown): string | null {
-  if (typeof name === 'string' && READ_TOOLS.includes(name)) return null;
-  return 'read_only mode: only native reading and search tools are allowed; terminal commands, edits and other tools are blocked.';
-}
-
-// 守卫脚本：只在激活时被包装脚本启动；记录每次判定，异常时拒绝（偏安全）。
-function guardScript(): string {
-  return `// 由 antigravity-mcp 自动生成，用于只读任务；请勿手工修改。
+// 只嵌入数据，避免不同转译器的函数字符串导致开发版和发布版相互覆盖守卫。
+const guardScript = `// 由 antigravity-mcp 自动生成，用于只读任务；请勿手工修改。
 import fs from 'node:fs';
-// 部分转译器会给函数插入 __name 包装；独立运行时提供同名空实现。
-const __name = (target) => target;
 const READ_TOOLS = ${JSON.stringify(READ_TOOLS)};
-const evaluateToolCall = ${evaluateToolCall.toString()};
 let data = '';
 process.stdin.setEncoding('utf8');
 process.stdin.on('data', chunk => { data += chunk; });
@@ -38,7 +27,8 @@ process.stdin.on('end', () => {
   let record = { tool: null, denied: true };
   try {
     const hook = JSON.parse(data || '{}'), call = hook.toolCall ?? {};
-    reason = evaluateToolCall(call.name);
+    reason = READ_TOOLS.includes(call.name) ? null
+      : 'read_only mode: only native reading and search tools are allowed; terminal commands, edits and other tools are blocked.';
     record = { tool: typeof call.name === 'string' ? call.name : null, denied: reason !== null,
       conversationId: typeof hook.conversationId === 'string' ? hook.conversationId : undefined,
       stepIdx: Number.isSafeInteger(hook.stepIdx) && hook.stepIdx >= 0 ? hook.stepIdx : undefined,
@@ -56,16 +46,20 @@ process.stdin.on('end', () => {
   }
 });
 `;
-}
 
 const quote = (value: string) => "'" + value.replace(/'/g, "'\\''") + "'";
 // agy 在 Windows 上用 cmd /c 执行钩子命令，并会把命令里的引号转义坏；命令里不能带引号或空格。
 function windowsCommand(file: string): string {
   if (!/[\s"&^%!()]/.test(file)) return file;
+  // 路径通过 cwd 传入。Node 为命令行转义的引号会被 cmd 当作路径的一部分。
+  const directory = path.dirname(file);
   const short = execFileSync(path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'cmd.exe'),
-    ['/d', '/c', `for %I in ("${file}") do @echo %~sI`], { encoding: 'utf8', windowsHide: true }).trim();
-  if (!short || /[\s"&^%!()]/.test(short)) throw new Error('guard path contains spaces and no 8.3 short name is available: ' + file);
-  return short;
+    ['/d', '/v:off', '/c', 'for %I in (.) do @echo %~fsI'], { cwd: directory, encoding: 'utf8', windowsHide: true }).trim();
+  if (!path.isAbsolute(short) || /[\s"&^%!()]/.test(short)
+      || path.relative(fs.realpathSync.native(short), fs.realpathSync.native(directory)) !== '') {
+    throw new Error('guard directory has no usable 8.3 short name: ' + directory);
+  }
+  return path.join(short, path.basename(file));
 }
 function writeIfChanged(file: string, content: string): void {
   try { if (fs.readFileSync(file, 'utf8') === content) return; } catch (error) {
@@ -77,7 +71,7 @@ function writeIfChanged(file: string, content: string): void {
 }
 
 // Generate the same expected files for early preparation and worker verification.
-function readonlyDirectory() { return path.join(os.homedir(), '.gemini', 'config', 'plugins', READONLY_PLUGIN); }
+export function readonlyDirectory() { return path.join(os.homedir(), '.gemini', 'config', 'plugins', READONLY_PLUGIN); }
 function readonlyWrapper(directory: string, node: string) {
   const windows = process.platform === 'win32';
   const file = path.join(directory, windows ? 'guard.cmd' : 'guard.sh');
@@ -94,7 +88,15 @@ function manifestFor(file: string, windows: boolean) {
   return JSON.stringify({ [READONLY_PLUGIN]: { PreToolUse: [{ matcher: '*',
     hooks: [{ type: 'command', command, timeout: 30 }] }] } }, null, 2) + '\n';
 }
-const pluginManifest = JSON.stringify({ name: READONLY_PLUGIN }) + '\n';
+function guardFiles(directory: string, node: string): [string, string][] {
+  const { file, wrapper, windows } = readonlyWrapper(directory, node);
+  return [
+    [path.join(directory, 'plugin.json'), JSON.stringify({ name: READONLY_PLUGIN, version: '1.0.0' }) + '\n'],
+    [path.join(directory, 'guard.mjs'), guardScript],
+    [file, wrapper],
+    [path.join(directory, 'hooks.json'), manifestFor(file, windows)],
+  ];
+}
 function checkDirectory(directory: string) {
   if (!fs.lstatSync(directory).isDirectory()) throw new Error('guard plugin directory must not be a link or non-directory');
 }
@@ -104,11 +106,7 @@ export function ensureReadonlyGuard(node = process.execPath): string {
   try {
     const directory = readonlyDirectory();
     fs.mkdirSync(directory, { recursive: true }); checkDirectory(directory);
-    const { file, wrapper, windows } = readonlyWrapper(directory, node);
-    writeIfChanged(path.join(directory, 'plugin.json'), pluginManifest);
-    writeIfChanged(path.join(directory, 'guard.mjs'), guardScript());
-    writeIfChanged(file, wrapper);
-    writeIfChanged(path.join(directory, 'hooks.json'), manifestFor(file, windows));
+    for (const [file, content] of guardFiles(directory, node)) writeIfChanged(file, content);
     return directory;
   } catch (error) { throw guardUnavailable(error); }
 }
@@ -117,10 +115,7 @@ export function ensureReadonlyGuard(node = process.execPath): string {
 export function verifyReadonlyGuard(node = process.execPath): void {
   try {
     const directory = readonlyDirectory(); checkDirectory(directory);
-    const { file, wrapper, windows } = readonlyWrapper(directory, node);
-    const files = [[path.join(directory, 'plugin.json'), pluginManifest], [path.join(directory, 'guard.mjs'), guardScript()],
-      [file, wrapper], [path.join(directory, 'hooks.json'), manifestFor(file, windows)]] as const;
-    for (const [filename, expected] of files) {
+    for (const [filename, expected] of guardFiles(directory, node)) {
       if (!fs.lstatSync(filename).isFile() || fs.readFileSync(filename, 'utf8') !== expected) throw new Error('guard file changed: ' + filename);
     }
   } catch (error) { throw guardUnavailable(error); }
@@ -133,38 +128,39 @@ function stepKey(conversationId: unknown, stepIdx: unknown, tool: string): strin
     return JSON.stringify([conversationId, stepIdx, tool]);
   }
 }
-type AuditStep = { tool: string; key?: string; endedWithFailure: boolean };
+type AuditStep = { tool: string; key?: string; success?: boolean };
 type Denials = { callIds: Set<string>; complete: boolean };
 
 export class ReadonlyAudit {
   private violation?: string;
   private unidentified = false;
   private readonly unnamed = new Set<string>();
-  private readonly reads = new Map<string, string>();
-  private readonly prohibited = new Map<string, AuditStep>();
+  // 进度缓存会淘汰旧步骤，审计只保留核对整次任务所需的名称、关联键和结果。
+  private readonly steps = new Map<string, AuditStep>();
+  private prohibitedCount = 0;
 
   observe(event: CliProgressEvent): void {
     if (!event.kind.startsWith('tool_')) return;
-    if (!event.stepId) { this.unidentified = true; return; }
-    const previous = this.prohibited.get(event.stepId);
-    if (!event.tool) {
+    const previous = event.stepId ? this.steps.get(event.stepId) : undefined;
+    const tool = event.tool ?? previous?.tool;
+    const read = tool && READ_TOOLS.includes(tool);
+    if (tool && !read && event.success === true) this.violation ??= tool;
+    if (!event.stepId || event.kind === 'tool_unidentified') { this.unidentified = true; return; }
+    if (!tool) {
       if (event.kind === 'tool_end') this.unidentified = true;
       else this.unnamed.add(event.stepId);
       return;
     }
     this.unnamed.delete(event.stepId);
-    if (previous && previous.tool !== event.tool) { this.unidentified = true; return; }
-    const key = stepKey(event.toolConversationId, event.stepIndex, event.tool);
-    if (READ_TOOLS.includes(event.tool)) {
-      this.reads.set(event.stepId, key ?? event.tool);
+    if (previous) {
+      if (previous.tool !== tool || previous.success !== undefined && event.success !== undefined && previous.success !== event.success) {
+        this.unidentified = true;
+      }
+      previous.success ??= event.success;
       return;
     }
-    if (event.kind === 'tool_end' && event.success === true) this.violation ??= event.tool;
-    if (this.prohibited.size >= 512 && !previous) { this.unidentified = true; return; }
-    this.prohibited.set(event.stepId, {
-      tool: event.tool, key,
-      endedWithFailure: event.kind === 'tool_end' && event.success === false,
-    });
+    if (!read && ++this.prohibitedCount > 512) { this.unidentified = true; return; }
+    this.steps.set(event.stepId, { tool, key: stepKey(event.toolConversationId, event.stepIndex, tool), success: event.success });
   }
 
   assertNoWrite(): void {
@@ -175,7 +171,7 @@ export class ReadonlyAudit {
 
   verify(file: string): void {
     if (this.unidentified || this.unnamed.size) throw new Error('READONLY_GUARD_UNAVAILABLE: tool activity could not be identified');
-    if (!this.reads.size && !this.prohibited.size) return;
+    if (!this.steps.size && !fs.existsSync(file)) return;
     const denials = new Map<string, Denials>();
     const allowed = new Map<string, number>();
     try {
@@ -190,24 +186,25 @@ export class ReadonlyAudit {
           if (!denied) allowed.set(key ?? tool, (allowed.get(key ?? tool) ?? 0) + 1);
           continue;
         }
+        if (!denied) throw new Error('prohibited tool allowed by hook');
         if (!key) continue;
         const item = denials.get(key) ?? { callIds: new Set<string>(), complete: true };
         if (typeof callId === 'string' && callId.length > 0) item.callIds.add(callId);
         else item.complete = false;
-        if (!denied) item.complete = false;
         denials.set(key, item);
       }
     } catch (error) { throw new Error('READONLY_GUARD_UNAVAILABLE: missing or invalid hook audit', { cause: error }); }
-    for (const key of this.reads.values()) {
-      const count = allowed.get(key);
-      if (!count) throw new Error('READONLY_GUARD_UNAVAILABLE: 缺少对应读取步骤的守卫记录。');
-      allowed.set(key, count - 1);
-    }
-    for (const { tool, key, endedWithFailure } of this.prohibited.values()) {
+    for (const { tool, key, success } of this.steps.values()) {
+      if (READ_TOOLS.includes(tool)) {
+        const count = allowed.get(key ?? tool);
+        if (!count) throw new Error('READONLY_GUARD_UNAVAILABLE: 缺少对应读取步骤的守卫记录。');
+        allowed.set(key ?? tool, count - 1);
+        continue;
+      }
       const match = key ? denials.get(key) : undefined;
       // Ordinary errors, missing terminal events and ambiguous/reused guard records are
       // not proof of a PreToolUse denial. A completed successful tool is rejected separately.
-      if (!endedWithFailure || !match?.complete || match.callIds.size !== 1) {
+      if (success !== false || !match?.complete || match.callIds.size !== 1) {
         throw new Error('READONLY_GUARD_UNAVAILABLE: 无法确认不允许的工具 ' + tool + ' 在执行前被钩子拒绝。');
       }
     }

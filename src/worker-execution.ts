@@ -51,6 +51,7 @@ function trackStream(task: TaskRecord, { options, model, effort, workspace }: Pr
     try {
       if (event.conversationId) register(event.conversationId);
       audit?.observe(event);
+      if (event.kind === 'tool_unidentified') return;
       if (event.kind === 'response') partial.text(event.stepId, event.textDelta);
       taskTracker.update(task, progress.observe(event, task.result), event.kind.startsWith('tool_'));
     } catch (error) { streamFailure = error; throw error; }
@@ -59,11 +60,11 @@ function trackStream(task: TaskRecord, { options, model, effort, workspace }: Pr
     const envelope = parser.finish();
     // 会话记录落盘可能失败，先保留已收到的正式回答和用量。
     taskTracker.update(task, { response: envelope?.response ?? '', cliStatus: envelope?.status ?? null,
-      conversationId: envelope?.conversation_id ?? task.result.conversationId, cliError: envelope?.error ?? parser.protocolError ?? output.error ?? (output.exitCode !== 0 ? output.stderr || null : null),
+      cliError: envelope?.error ?? parser.protocolError ?? output.error ?? (output.exitCode !== 0 ? output.stderr || null : null),
       usage: envelope?.usage ?? null, usageScope: envelope?.usageScope ?? 'unknown', upstreamDurationSeconds: envelope?.duration_seconds ?? null });
-    if (envelope?.conversation_id) register(envelope.conversation_id);
-    // 写入违规始终优先报告。只读日志缺失只阻止报成功，不能掩盖 CLI 自身的错误。
-    audit?.assertNoWrite();
+    // 只绑定已通过 register 校验的会话。保存失败时，已确认的写入违规仍需优先报告。
+    try { if (envelope?.conversation_id) register(envelope.conversation_id); }
+    finally { audit?.assertNoWrite(); }
     if (!envelope && !output.error && (parser.protocolError || output.exitCode === 0)) {
       throw new Error(parser.protocolError ?? 'CLI_OUTPUT_INVALID: No valid final result');
     }
@@ -143,15 +144,18 @@ export async function runTask(task: TaskRecord, prepared: PreparedExecution): Pr
     outcome = { status: 'SUCCESS', executionStatus: 'SUCCESS', errorCode: null };
   } catch (error) {
     const { aborted, reason } = controller.signal;
-    let code = !stopped ? 'PROCESS_TERMINATION_UNCONFIRMED' : aborted ? String(reason) : failureCode(error);
+    const cause = failureCode(error);
+    let code = !stopped ? 'PROCESS_TERMINATION_UNCONFIRMED'
+      : aborted && cause !== 'READONLY_VIOLATION' ? String(reason) : cause;
     if (['CLI_ERROR', 'CLI_EXIT_FAILED'].includes(code)
-        && [task.result.cliError, task.result.stderrTail, String(error)].some(message => message && isQuotaExhaustion(message))) {
+        && isQuotaExhaustion(task.result.cliError, task.result.stderrTail, String(error))) {
       code = 'CLI_QUOTA_EXHAUSTED';
     }
     if (code === 'TIMEOUT' && !aborted) controller.abort('TIMEOUT');
     if (task.result.executionStarted) saveProgress?.();
     if (!task.result.response) taskTracker.update(task, { response: String(error) });
-    const failure = { executionStatus: code, errorCode: code, failureStage, errorMessage: String(error) };
+    const errorMessage = aborted && code === 'READONLY_VIOLATION' ? String(error) + '（' + reason + '）' : String(error);
+    const failure = { executionStatus: code, errorCode: code, failureStage, errorMessage };
     if (code === 'PROCESS_TERMINATION_UNCONFIRMED') taskTracker.update(task, { ...failure, nextAction: null, currentPhase: 'STOPPING' });
     else outcome = { ...failure, status: code === 'TIMEOUT' || code === 'CANCELLED' ? code : 'ERROR' };
   } finally {

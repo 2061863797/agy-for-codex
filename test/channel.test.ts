@@ -140,12 +140,14 @@ test('quota query errors stay separate while transient 429 and model prose do no
   assert.equal(result.status, 'SUCCESS'); assert(!('quota' in result));
   const malformed = await queryNativeQuota(process.execPath, [cli], { cwd: workspace });
   assert.equal(malformed.status, 'ERROR'); assert.equal(malformed.errorCode, 'CLI_OUTPUT_INVALID'); assert.deepEqual(malformed.groups, []);
+  write(workspace, '.quota-fixture.json', JSON.stringify({ data: { groups: 'invalid' } }));
+  assert.equal((await queryNativeQuota(process.execPath, [cli], { cwd: workspace })).errorCode, 'CLI_OUTPUT_INVALID');
   write(workspace, '.quota-fixture.json', JSON.stringify({ successError: 'explicit quota query failure' }));
   const explicit = await run(workspace);
   assert.equal(explicit.status, 'SUCCESS');
   const query = await queryNativeQuota(process.execPath, [cli], { cwd: workspace });
   assert.equal(query.status, 'ERROR'); assert.equal(query.errorMessage, 'explicit quota query failure');
-  const transient = await run(fixture('quota-transient'), { error: 'HTTP 429: Too many requests' });
+  const transient = await run(fixture('quota-transient'), { error: 'HTTP 429: Too many requests', stderr: 'Quota exhausted' });
   assert.equal(transient.errorCode, 'CLI_ERROR');
 });
 test('an exhausted baseline is a warning and does not override a successful native call using its own credits policy', async () => {
@@ -205,6 +207,8 @@ test('stderr retains the real tail beyond five MiB and classifies its final quot
   assert(!result.stderrTail.includes('�')); assert.match(result.nextAction!, /请用户选择/);
   for (const [name, stderr, expected] of [
     ['quota-generic-final', '额度已耗尽：原生 stderr 诊断', 'CLI_QUOTA_EXHAUSTED'],
+    ['quota-non-retryable', 'NON_RETRYABLE_QUOTA_EXCEEDED', 'CLI_QUOTA_EXHAUSTED'],
+    ['quota-rolling-limit', '5-hour usage limit reached', 'CLI_QUOTA_EXHAUSTED'],
     ['rate-generic-final', 'HTTP 429: too many requests', 'CLI_ERROR']
   ] as const) {
     const workspace = fixture(name), response = '已完成的结果片段';
@@ -1158,12 +1162,13 @@ test('production stdio uses a fake executable for code, direct ask, continuation
     assert.deepEqual(JSON.parse(value.content[0].text), value.structuredContent);
     return (value.structuredContent.kind === 'task' ? value.structuredContent.data : value.structuredContent) as import('../src/utils/register-tool.js').TaskResult;
   };
-  const cancellationDiagnostic = (result: ReturnType<typeof data>) => {
+  const processDiagnostic = (result: ReturnType<typeof data>) => {
     if (result.status === 'CANCELLED') return JSON.stringify(result);
     let record: Record<string, unknown> | undefined, processes: string | undefined;
     try {
       record = JSON.parse(fs.readFileSync(path.join(clientHome, '.gemini', 'antigravity-mcp-jobs-v1', result.taskId! + '.task.json'), 'utf8'));
       delete record!.token;
+      delete record!.lease;
       const ids = [record!.workerPid, ...record!.childPids as number[]].filter(value => Number.isSafeInteger(value) && Number(value) > 0);
       const script = String.raw`$ErrorActionPreference='Stop';[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)
 Import-Module ($PSHOME + '\Modules\Microsoft.PowerShell.Utility\Microsoft.PowerShell.Utility.psd1')
@@ -1231,7 +1236,7 @@ $rows = @(foreach ($candidate in ($env:AGY_TEST_PROCESS_IDS -split ',')) {
     await waitFor(() => fs.existsSync(path.join(hanging, 'child.pid')));
     const childPid = Number(fs.readFileSync(path.join(hanging, 'child.pid'), 'utf8'));
     const cancelled = data(await connection.client.callTool({ name: 'antigravity_cancel_task', arguments: { task_id: active.taskId } }));
-    assert.equal(cancelled.status, 'CANCELLED', cancellationDiagnostic(cancelled)); assert.equal(await isProcessAlive(childPid), false);
+    assert.equal(cancelled.status, 'CANCELLED', processDiagnostic(cancelled)); assert.equal(await isProcessAlive(childPid), false);
     assert.equal(fs.readFileSync(path.join(hanging, 'a.txt'), 'utf8'), 'generated');
     const unchanged = data(await connection.client.callTool({ name: 'antigravity_cancel_task', arguments: { task_id: code.taskId } })); assert.equal(unchanged.status, 'SUCCESS');
   } finally { await connection.client.close(); }
@@ -1250,12 +1255,20 @@ $rows = @(foreach ($candidate in ($env:AGY_TEST_PROCESS_IDS -split ',')) {
     assert.equal(running.status, 'RUNNING'); assert.equal(running.conversationId, sessionId);
     const quiet = data(await fresh.client.callTool({ name: 'antigravity_status', arguments: { task_id: active.taskId, after_revision: running.revision, wait_ms: 1100, view: 'summary' } }));
     assert.equal(quiet.unchanged, true); assert.equal(quiet.revision, running.revision);
-    assert.deepEqual(quiet, { summary: true, taskId: active.taskId, status: 'RUNNING', revision: running.revision, unchanged: true });
+    if (quiet.managedProcess === 'UNKNOWN') {
+      const warning = TaskSummarySchema.parse(quiet);
+      assert.equal(warning.taskId, active.taskId); assert.equal(warning.status, 'RUNNING');
+      assert.equal(warning.executionStatus, 'RUNNING'); assert.equal(warning.errorCode, undefined);
+      assert.equal(warning.activeTool, 'view_file'); assert.equal(warning.progress?.filesRead, 1);
+      assert.match(warning.identityDiagnostic!, /child/);
+    } else {
+      assert.deepEqual(quiet, { summary: true, taskId: active.taskId, status: 'RUNNING', revision: running.revision, unchanged: true });
+    }
     const conflict = data(await fresh.client.callTool({ name: 'antigravity_code', arguments: { prompt: 'WRITE', workspace_dir: directory } }));
     assert.equal(conflict.errorCode, 'WORKSPACE_BUSY');
     const waiting = fresh.client.callTool({ name: 'antigravity_status', arguments: { task_id: active.taskId, after_revision: quiet.revision, wait_ms: 5000 } });
     const cancelled = data(await fresh.client.callTool({ name: 'antigravity_cancel_task', arguments: { task_id: active.taskId } }));
-    assert.equal(cancelled.status, 'CANCELLED', cancellationDiagnostic(cancelled)); await waitFor(async () => !await isProcessAlive(childPid));
+    assert.equal(cancelled.status, 'CANCELLED', processDiagnostic(cancelled)); await waitFor(async () => !await isProcessAlive(childPid));
     assert(data(await waiting).revision > quiet.revision);
     const stored = data(await fresh.client.callTool({ name: 'antigravity_status', arguments: { task_id: savedCode!.taskId } }));
     assert.equal(stored.status, 'SUCCESS'); assert.equal(stored.response, savedCode!.response);

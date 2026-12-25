@@ -9,6 +9,10 @@ if (args.includes('--version')) {
   console.log(process.env.TEST_AGY_VERSION ?? 'agy 1.3.0');
   process.exit(0);
 }
+if (args.join(' ') === 'plugin list --json') {
+  console.log(process.env.TEST_AGY_PLUGINS ?? '[]');
+  process.exit(0);
+}
 const input = JSON.parse(prompt.split('\n').find(line => line.startsWith('FIXTURE:'))?.slice(8) ?? '{}');
 if (prompt === '/usage') {
   const file = path.resolve('.quota-fixture.json'), fixture = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {};
@@ -43,8 +47,14 @@ if (!input.silent) {
     const invoke = (stepIdx, name) => spawnSync(process.execPath, [guard], {
       input: JSON.stringify({ conversationId: conversation, stepIdx, toolCall: { name, id: 'fixture-' + stepIdx } }),
       encoding: 'utf8', windowsHide: true });
-    const check = invoke(1, 'view_file');
-    if (check.status !== 0 || check.stdout !== '') throw new Error('Expected the real guard script to allow a native read: ' + check.stderr);
+    const checkRead = (index, name) => {
+      const check = invoke(index, name);
+      if (check.status !== 0 || check.stdout !== '') throw new Error('Expected the real guard script to allow a native read: ' + check.stderr);
+    };
+    checkRead(1, 'view_file');
+    for (const step of input.steps ?? []) {
+      if (step.tool_name === 'read_file' && Number.isSafeInteger(step.step_index) && step.state === 'DONE') checkRead(step.step_index, step.tool_name);
+    }
     if (input.simulateGuardDenial) {
       const refused = invoke(2, 'run_command');
       if (refused.status !== 0 || JSON.parse(refused.stdout).decision !== 'deny') throw new Error('Expected a denial from the guard');
