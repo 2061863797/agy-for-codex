@@ -1,20 +1,20 @@
 # Antigravity MCP 插件 2.1.3
 
-同时适用于 **Codex** 和 **Claude Code** 的本地插件，包含：
+这个 Windows 插件包适用于 **Codex** 和 **Claude Code**。解压 ZIP 后运行随包脚本即可安装。
 
-- Antigravity MCP 服务：提供 `antigravity_ask`、`antigravity_code`、`antigravity_status`、`antigravity_cancel_task` 四个工具。
-- 协作 Skill `antigravity-delegation`：约定 agent 何时、如何委派任务。
-- 运行所需的全部依赖：不需要源码仓库，也不需要 `npm install`。
+- MCP 服务提供 `antigravity_ask`、`antigravity_code`、`antigravity_status`、`antigravity_cancel_task` 四个工具。
+- 协作 Skill `antigravity-delegation` 说明何时委派任务，以及如何等待、续接和验收。
+- 包内已包含服务依赖，无需保留源码仓库或运行 `npm install`。
 
-这是一个 ZIP 包，不是 EXE 安装程序。目前只支持 Windows。
+如果已在同一客户端手动注册本服务，请只保留一种接入方式。已安装过插件的用户请按[升级](#升级)操作。
 
 ## 安装前准备
 
 1. 安装 Node.js 20 或更高版本，确认 `node --version` 能正常输出。
-2. 安装并登录 agy，确认 `agy --version` 能正常输出（参见 [agy 官方文档](https://antigravity.google/docs/cli/headless/)）。
+2. 安装并登录 agy，确认 `agy --version` 输出 1.1.15 或更高版本（参见 [agy 官方文档](https://antigravity.google/docs/cli/headless/)）。
 3. 把 ZIP 解压到一个**长期保留**的目录，例如 `C:\Tools\antigravity-mcp-plugin-2.1.3`。
 
-   客户端会从这个目录加载插件，安装后不要移动或删除它。解压后，目录里应该直接能看到 `install.ps1`、`plugins`、`.agents`、`.claude-plugin`。
+   这个目录是本地插件市场的来源，客户端可能另存安装缓存。安装后请保留原目录。解压后，目录里应该直接能看到 `install.ps1`、`plugins`、`.agents`、`.claude-plugin`。
 
 ## 一键安装
 
@@ -62,35 +62,53 @@ claude plugin install antigravity-mcp@antigravity-local
 
 插件会依次从 PATH 和 `%LOCALAPPDATA%\agy\bin\agy.exe` 查找 agy。如果 agy 装在其他位置，在启动客户端之前设置用户环境变量 `AGY_PATH`，指向 `agy.exe` 的完整路径，然后重启客户端。
 
+## 模型和推理强度
+
+**默认跟随本机 agy**，无需创建配置文件。MCP 分别选择模型和推理强度，优先使用本次调用传入的 `model` 和 `effort`，其次使用续接会话保存的值，再读取 MCP 配置。仍未指定的项由 agy 决定，任务结果中对应字段为 `null`。
+
+要让 Codex 和 Claude Code 共用一份本机配置，先用 `agy models` 确认可用组合。以 Helium xHigh 为例，将下面的内容保存到插件目录之外，如 `C:\Tools\antigravity\config.json`。只需固定强度时可省略 `defaultModel`。
+
+```json
+{
+  "defaultModel": "gemini-helium",
+  "defaultEffort": "xhigh"
+}
+```
+
+在 Windows 用户环境变量中将 `ANTIGRAVITY_CONFIG_PATH` 设为该文件的绝对路径，重启客户端。以后升级插件也可沿用这份文件，无需修改插件缓存。要恢复跟随 agy，删除对应字段或在没有其他设置时保留 `{}`。
+
+在已设置该环境变量的新 PowerShell 窗口中，进入解压目录，运行以下命令。自检不会调用模型。
+
+```powershell
+node .\plugins\antigravity-mcp\runtime\dist\index.js --doctor
+```
+
+检查 `config` 项中 `detail` 下的 `path`、`defaultModel` 和 `defaultEffort`。修改配置文件后要重新连接 MCP，并用新会话验证。续接旧会话时，已保存的模型和强度优先于新默认值。审批、只读选项和执行模式每次单独设置。
+
 ## 第一次使用
 
 在对话中明确要求使用 Antigravity MCP，例如：
 
 > 用 Antigravity MCP 只读检查 C:\Projects\demo 的入口文件，先不要修改。
 
-安装插件不等于授权 agent 运行模型任务；协作 Skill 要求必须由你明确提出后才会调用。曾使用双锁试验版时，先在旧客户端确认任务停止，再更换包；如曾手工添加父端写入钩子，仅停用旧双锁钩子，本版本不需要它们。
+协作 Skill 要求用户明确授权后才委派任务。使用插件时可直接使用随包 Skill，无需另外安装同名副本。
 
-默认设置：
-
-- 新会话沿用 agy 的模型和推理强度。两项分别优先使用本次调用参数、续接会话保存值、MCP 配置。可通过 `ANTIGRAVITY_CONFIG_PATH` 指向配置文件的绝对路径，例如只写 `{"defaultEffort":"high"}` 即可单独指定强度。结果中的 `null` 表示该项交给 agy 选择。
-- 自动审批开启：agy 可以直接执行命令、写入文件，所以委派时请说清任务范围。
-- 不保存原始输出日志。
-
-任务返回 `SUCCESS` 只表示 agy 调用成功，agent 仍需检查文件改动和测试结果。
-
-- 审核类任务可让 agent 传 `read_only: true`：仅使用 AGY 原生的读取和搜索工具。MCP 准备的钩子正常运行时会拒绝所有终端命令和写入。这不是系统级隔离；若观察到不允许的工具未被拦截或审计缺失，任务不能报告只读成功。普通委派和直接使用 AGY 不受影响。
-- **Claude Code 有完成唤醒**：插件自带一个后台钩子，后台任务结束时会唤醒 Claude 去取结果，Claude 不必反复查询。**Codex 没有这个机制**，agent 会按协作 Skill 用同步模式加 `timeout_minutes`，或用 `antigravity_status` 的 `wait_for: "terminal"` 等待结果。
+- **普通任务默认自动审批**，agy 可以直接执行命令和写入文件。需要遵循本机 agy 权限规则时传 `auto_approve: false`，或在配置文件里设置 `"defaultAutoApprove": false`。
+- 默认不保存原始输出日志。任务返回 `SUCCESS` 后，agent 仍需检查文件改动和测试结果。
+- **只读审核**请用 `antigravity_ask` 并传 `read_only: true`。守卫会限制工具使用，拒绝终端命令和写入，无法提供系统级写保护。出现 `READONLY_VIOLATION` 或 `READONLY_GUARD_UNAVAILABLE` 时，先检查工作区和守卫记录，保留只读保护。
+- **Claude Code** 可通过插件的后台钩子在任务结束后唤醒主会话取结果。**Codex** 使用同步等待，或用 `antigravity_status` 查询结果。
 
 ## 客户端工具超时
 
 客户端对单次工具调用有自己的等待上限，超过后会断开这次调用（任务本身仍在后台继续，可以用 `taskId` 查询）。
 
-- **Codex**：上限是该 MCP 服务的 `tool_timeout_sec`，第三方资料称默认约 60 秒。agent 会把 `timeout_minutes` 设得比它短，或用 `wait_ms` 不超过 50000 的 `wait_for: "terminal"` 分段等待，所以默认值也能用。想让同步调用一次等更久，可在 `~/.codex/config.toml` 中给你实际使用的服务条目设置 `tool_timeout_sec`（例如用 `codex mcp add` 手动注册的 `[mcp_servers.antigravity-mcp]`）；插件清单是否支持这个字段尚未确认，所以安装包里没有设置。
-- **Claude Code**：按其 MCP 工具超时设置；同样的分段等待方式适用。
+请让 `timeout_minutes` 和每次查询的 `wait_ms` 都短于客户端的单次调用上限。例如上限为 60 秒时，可用 `timeout_minutes: 0.75` 同步等 45 秒。收到 `RUNNING` 后，用原 `taskId` 调用 `antigravity_status`，传 `wait_for: "terminal"` 和 `wait_ms: 50000` 分段等待。要限制任务本身的总时长，使用 `execution_timeout_minutes`。
 
 任务、结果和会话保存在用户主目录的 `.gemini\` 下，不在插件目录里，所以升级或卸载插件不会丢失这些记录。失败或取消的任务会保留已有的文件改动。
 
 ## 升级
+
+曾使用双锁试验版且手动添加过父端写入钩子时，请在旧任务停止后仅停用那组钩子，保留普通 MCP 和 Claude Code 完成唤醒设置。
 
 1. 等待正在运行的任务结束，或先取消它们。
 2. 把新版本解压到一个**新目录**。
@@ -102,7 +120,7 @@ claude plugin install antigravity-mcp@antigravity-local
    ```
 
 4. 在新目录中重新运行 `install.ps1`。
-5. 确认新版本可用后，再删除旧目录。
+5. 重新连接 MCP，检查四个工具和模型配置。确认新版本可用后，再删除旧目录。
 
 如果没有先执行第 3 步，脚本检测到同名市场后会停止并提示，不会静默装上旧版本。
 

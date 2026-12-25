@@ -1,15 +1,16 @@
 # Antigravity MCP
 
-把本机的 Antigravity CLI（`agy`）包装成标准 MCP 服务，让任意支持 MCP 的 agent（Codex、Claude Code、Cursor 等）把分析、编码和复核任务委派给 agy。
+让 Codex、Claude Code、Cursor 等支持 stdio 的 MCP 客户端调用本机 Antigravity CLI（`agy`）做分析、编码和代码审核。任务在指定目录中执行，客户端断开后仍可用 `taskId` 查询或取消。
 
-- **MCP 负责**：启动 agy、汇报进度和结果、管理后台任务、停止进程。
-- **调用方 agent 负责**：检查文件改动、运行测试、验收成果。
+**2.1.3 · 本地 stdio · 结果协议 `schemaVersion: 3`**
 
-直接调用本机 agy，不调用 Gemini API，不保存账号凭据。
+[源码接入](#快速开始) · [Windows 插件安装](plugin/README.md) · [调用示例](#使用示例) · [模型与配置](#配置) · [常见问题](#常见问题) · [更新](#更新)
 
-**版本 2.1.3 · 结果协议 schemaVersion 3 · 本地 stdio 传输**
+- **模型和推理强度**默认跟随本机 agy。可单独指定其中一项，也可为不同任务选择不同组合。
+- **普通任务默认自动审批**，agy 可以执行命令和改写文件。审核代码时建议用 `antigravity_ask` 并传 `read_only: true`。[只读模式](#安全与运行边界)会限制工具使用，无法提供系统级写保护。
+- **验收由调用方负责**。MCP 管理进程、进度和结果，失败或取消时保留已有改动。调用方仍需核对差异并运行测试。
 
-升级到 2.1.3 前请先结束旧任务。只读委派现在拒绝全部终端命令，包括 `git status` 和 `rg`。Windows 上可能已启动的任务必须有匹配的 Job 退出凭据才能回收，详见下方迁移说明。
+服务使用 agy 自己的登录状态，不直接调用 Gemini API，也不保存账号凭据。升级前请先结束旧任务，Windows 用户请阅读[迁移说明](#windows-旧版迁移与-job-停止凭据)。
 
 ## 提供的工具
 
@@ -17,10 +18,12 @@
 | --- | --- |
 | `antigravity_ask` | 问答、分析、调研、代码审核 |
 | `antigravity_code` | 在指定目录完成编码 |
-| `antigravity_status` | 带 `task_id`：查询任务进度和结果；不带：查询 agy 原生额度 |
+| `antigravity_status` | 传 `task_id` 查询进度和结果，传 `{}` 查询 agy 原生额度 |
 | `antigravity_cancel_task` | 停止任务及其所有子进程，保留已有文件改动。若执行已完成但收尾失败，则重试收尾并返回原执行结果 |
 
 ## 快速开始
+
+Windows 上使用 Codex 或 Claude Code 且已有插件 ZIP 时，可直接按[插件说明](plugin/README.md)安装。其他情况按下面的步骤从源码接入。同一个客户端只需选一种方式。
 
 ### 1. 准备环境
 
@@ -57,7 +60,7 @@ node dist/index.js --doctor
 | --- | --- |
 | `agy` | 能否找到 agy，版本是否满足最低要求 |
 | `readonlyGuard` | 核对守卫文件、插件路径、启用状态和钩子。首次只读任务前可能为 `not_installed`，CLI 无法列出插件时为 `unknown`，这两种情况会标为跳过。实际钩子执行情况由只读任务核对 |
-| `config` | 配置文件能否读取，打印默认模型、推理强度和自动审批设置 |
+| `config` | 显示配置路径、文件是否存在、MCP 的默认模型、推理强度和自动审批设置。模型或强度为 `null` 表示 MCP 未固定该项 |
 | `stateDir` | 状态目录能否写入 |
 | `powershell` | 仅 Windows：语言模式是否为 `FullLanguage`（受限模式下无法启动任务） |
 
@@ -74,8 +77,7 @@ node dist/index.js --doctor
   "mcpServers": {
     "antigravity": {
       "command": "node",
-      "args": ["C:/Projects/antigravity-mcp/dist/index.js"],
-      "env": { "AGY_PATH": "C:/Tools/agy/agy.exe" }
+      "args": ["C:/Projects/antigravity-mcp/dist/index.js"]
     }
   }
 }
@@ -87,12 +89,9 @@ node dist/index.js --doctor
 [mcp_servers.antigravity]
 command = "node"
 args = ["C:/Projects/antigravity-mcp/dist/index.js"]
-
-[mcp_servers.antigravity.env]
-AGY_PATH = "C:/Tools/agy/agy.exe"
 ```
 
-能从 PATH 或默认安装位置找到 agy 时，`env` 可以省略。配置后重新连接 MCP，确认能看到四个工具。同一个服务不要重复添加。
+重新连接 MCP，确认能看到四个工具。如果客户端找不到 agy，在服务环境变量 `AGY_PATH` 中填写可执行文件的绝对路径。需要指定模型时见[配置](#配置)。
 
 ### 另一种方式：Codex / Claude Code 插件（Windows）
 
@@ -108,11 +107,11 @@ npm run package:plugin
 powershell -ExecutionPolicy Bypass -File .\install.ps1
 ```
 
-脚本会自动安装到本机已有的 Codex 和 Claude Code。参数、手动安装、升级和卸载方法见 [插件说明](plugin/README.md)。插件和上面的手动配置二选一，不要同时使用。
+脚本会为本机能找到的 Codex 和 Claude Code 安装插件。参数、升级和卸载方法见[插件说明](plugin/README.md)。插件自带[协作 Skill](plugin/skills/antigravity-delegation/SKILL.md)，在对话中明确要求使用 Antigravity MCP 后才会委派任务。
 
 ## 使用示例
 
-下面是工具调用的参数，实际由 agent 提交。
+下面的调用由 agent 提交。请把 `C:/Projects/example` 换成已存在的工作目录，把 `task_example` 和 `conversation_example` 分别换成实际返回的 `taskId` 和 `conversationId`。
 
 ### 分析或审核
 
@@ -123,12 +122,12 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
     "prompt": "审核保存流程，说明问题的触发条件、调用路径和复现方法。",
     "workspace_dir": "C:/Projects/example",
     "read_only": true,
-    "timeout_minutes": 25
+    "timeout_minutes": 0.75
   }
 }
 ```
 
-`read_only: true` 只用 AGY 原生读取和搜索工具，不允许终端和编辑（见“只读模式”）。`timeout_minutes` 设得比客户端单次工具超时略短；到期返回 `RUNNING` 和 `taskId`，任务继续，再用下面的 `wait_for: "terminal"` 等到结束。
+示例只允许 agy 使用原生读取、搜索和进度工具。`timeout_minutes: 0.75` 表示同步等 45 秒。若到时任务仍在执行，保留返回的 `taskId`，按下文[等待结果](#等待结果)继续查询。若要限制任务本身的总时长，使用 `execution_timeout_minutes`。
 
 ### 后台编码
 
@@ -180,7 +179,7 @@ MCP 在任务完成时**不会**主动通知调用方（上面的 Claude Code �
 ```json
 {
   "name": "antigravity_status",
-  "arguments": { "task_id": "task_...", "wait_for": "terminal", "wait_ms": 60000, "view": "summary" }
+  "arguments": { "task_id": "task_example", "wait_for": "terminal", "wait_ms": 50000, "view": "summary" }
 }
 ```
 
@@ -192,14 +191,14 @@ MCP 在任务完成时**不会**主动通知调用方（上面的 Claude Code �
 | `progress` | 上面两种情况，或阶段变化、每多读 10 个文件、每多跑 5 条命令 | 想看粗粒度进度 |
 | `revision`（默认，兼容旧用法） | 配合 `after_revision`，记录有任何变化 | 逐事件观察；agy 每读一个文件就会返回，不适合长时间等待 |
 
-仍在运行时返回进度摘要（`progress`：已读文件数、已运行命令数、工具调用数、已用时间、阶段；以及粗粒度版本号 `progressRevision`），用同样参数再查一次即可；任务结束时直接返回完整结果。Codex 没有调大该 MCP 的 `tool_timeout_sec`（默认约 60 秒）时，`wait_ms` 用 50000 以内，避免撞上客户端超时。
+仍在运行时，`progress` 汇总已读文件数、命令数、工具调用数、耗时和阶段，`progressRevision` 标记进度变化。用同一个 `taskId` 再查即可，结束时会返回完整结果。示例每次最多等 50 秒，请让等待时间短于客户端单次调用的超时限制。
 
 Windows 上如果无法确认进程身份，`managedProcess` 会显示 `UNKNOWN`。即使进度没有变化，摘要也会保留进度和可用的 `identityDiagnostic`，区分 worker 与子进程，标明缺少创建时间或探测失败原因。此时请继续查询原任务。
 
 ### 取消
 
 ```json
-{ "name": "antigravity_cancel_task", "arguments": { "task_id": "task_..." } }
+{ "name": "antigravity_cancel_task", "arguments": { "task_id": "task_example" } }
 ```
 
 ### 续接会话
@@ -210,12 +209,12 @@ Windows 上如果无法确认进程身份，`managedProcess` 会显示 `UNKNOWN`
   "arguments": {
     "prompt": "基于现有成果完成剩余输入校验，不重复已完成的修改。",
     "workspace_dir": "C:/Projects/example",
-    "conversation_id": "上次结果中的 conversationId"
+    "conversation_id": "conversation_example"
   }
 }
 ```
 
-`taskId` 标识一次执行，用于查询和取消；`conversationId` 标识一次对话，用于续接。续接必须使用原来的工作目录，并先确认旧任务已经停止。
+`taskId` 用于查询或取消一次执行，`conversationId` 用于续接对话。续接前先确认旧任务已停止，并使用原来的工作目录。模型和推理强度可以继承，审批设置、只读选项和执行模式每次单独决定。续接只读审核时仍需调用 `antigravity_ask` 并传 `read_only: true`。
 
 ### 查询额度
 
@@ -237,9 +236,9 @@ Windows 上如果无法确认进程身份，`managedProcess` 会显示 `UNKNOWN`
 | `model` | 跟随 agy，可由会话或配置覆盖 | 指定的模型不可用时直接失败，不自动替换 |
 | `effort` | 跟随 agy，可由会话或配置覆盖 | `low` / `medium` / `high` / `xhigh` / `max` |
 | `cli_mode` | `accept-edits` | 需要规划流程时传 `plan` |
-| `auto_approve` | `true` | 自动批准命令和文件写入；`false` 时遵循本机 agy 的权限配置 |
+| `auto_approve` | 取 `defaultAutoApprove`，缺省为 `true` | 自动批准命令和文件写入，传 `false` 时遵循本机 agy 的权限配置 |
 | `read_only` | `false` | 仅 `antigravity_ask`：只允许原生读取、搜索及进度工具；终端和编辑不可用 |
-| `async_mode` | `false` | `true` 时立即返回 `taskId`；完成时没有通知 |
+| `async_mode` | `false` | `true` 时立即返回 `taskId`，之后按 ID 查询。Claude Code 插件另有完成唤醒钩子 |
 | `timeout_minutes` | 不限 | 只限制同步等待时长；到期返回 `taskId`，任务继续运行。建议设为略小于客户端工具超时 |
 | `execution_timeout_minutes` | 不限 | 限制任务本身的执行时长；到期停止任务 |
 | `conversation_id` | 无 | 续接已有会话 |
@@ -247,27 +246,50 @@ Windows 上如果无法确认进程身份，`managedProcess` 会显示 `UNKNOWN`
 
 两个时长参数的范围都是大于 0 分钟、不超过 1440 分钟。Windows 上，转义后的整条命令行不能超过 30,000 字符。
 
-**同步还是异步？** 完成时没有通知。在 agy 完成前没有别的事可做（例如只等审核结果）时，用同步并设 `timeout_minutes`，比客户端单次工具超时略短（Codex 看该 MCP 的 `tool_timeout_sec`，Claude Code 看其 MCP 工具超时）；到期返回 `RUNNING` 后用 `wait_for: "terminal"` 继续等。只有确实要并行推进其他工作时才用异步，之后同样用 `wait_for: "terminal"` 查询，不要按 `revision` 高频轮询。请求超时不等于任务停止，不要重复提交。
+**同步还是异步？** 只等结果时用同步并设置 `timeout_minutes`。还有其他工作要并行处理时用异步。收到 `RUNNING` 后用 `wait_for: "terminal"` 等待，避免频繁轮询。客户端请求超时后，先查原任务，避免重复提交。
 
 ## 配置
 
-### config.json
+### 模型和推理强度
 
-仓库自带的 [config.json](config.json) 是 `{}`。新会话默认沿用本机 agy 的模型和推理强度。只想固定强度时，可以只写 `{"defaultEffort":"high"}`。要同时指定模型和审批偏好，可以使用下面的配置。
+仓库自带的 [config.json](config.json) 是 `{}`。直接使用时，**新会话默认跟随本机 agy**。MCP 分别为 `model` 和 `effort` 取值，每一项都按下表从上往下取第一个已设置的值。
+
+| 优先级 | 来源 | 模型 | 推理强度 |
+| --- | --- | --- | --- |
+| 1 | 本次工具调用 | `model` | `effort` |
+| 2 | 通过 `conversation_id` 续接的会话 | 已保存的模型 | 已保存的强度 |
+| 3 | MCP 配置文件 | `defaultModel` | `defaultEffort` |
+| 4 | 本机 agy | 省略 `--model` | 省略 `--effort` |
+
+例如，只配置 `{"defaultEffort":"high"}` 时，新会话仍然由 agy 选模型。若某个旧会话保存了 `high`，把本机默认值改成 `xhigh` 后，续接该会话仍会使用 `high`。想在这次续接中改用新强度，可显式传 `"effort": "xhigh"`。
+
+### 仅在本机指定 Helium xHigh
+
+先用 `agy models` 确认账号可用的模型和强度。下面以 Helium xHigh 为例，模型名和强度分开填写。把这段 JSON 保存到仓库和插件目录之外，例如 `C:\Tools\antigravity\config.json`。
 
 ```json
 {
-  "defaultModel": "gemini-4-hydrogen",
-  "defaultEffort": "high",
-  "defaultAutoApprove": true
+  "defaultModel": "gemini-helium",
+  "defaultEffort": "xhigh"
 }
 ```
 
-- `defaultModel` 和 `defaultEffort` 都可省略。请选用账号可用的模型及其支持的强度。要恢复跟随 agy，删除对应字段，保留有效的 JSON 对象。
-- 模型和强度分别按本次调用、续接会话保存值、MCP 配置的顺序取值。仍未指定的项由 agy 决定，MCP 会省略对应的 `--model` 或 `--effort` 参数。已有会话保留原先保存的设置。
-- `defaultAutoApprove` 在调用方省略 `auto_approve` 时生效，默认值为 `true`。
+将 MCP 服务的 `ANTIGRAVITY_CONFIG_PATH` 设为该文件的绝对路径。使用上面的 Codex 手动接入示例时，在 `config.toml` 加入这一段。
 
-建议把自定义配置放在仓库之外，用 `ANTIGRAVITY_CONFIG_PATH` 指定，这样更新代码时不会冲突。
+```toml
+[mcp_servers.antigravity.env]
+ANTIGRAVITY_CONFIG_PATH = "C:/Tools/antigravity/config.json"
+```
+
+使用 JSON 配置的客户端可在同一服务的 `env` 中设置该变量。使用 Windows 插件时见[插件配置](plugin/README.md#模型和推理强度)。指定的文件须存在且包含有效的 JSON 对象。外部配置会替代随包配置，两个文件不会合并。
+
+### 检查配置是否生效
+
+1. 保存后重新连接 MCP。若修改了系统或用户环境变量，先重启客户端。运行中的任务保留提交时的设置。
+2. 在与客户端相同的环境下运行 `node dist/index.js --doctor`。检查 `config` 项中 `detail` 下的 `path`、`defaultModel` 和 `defaultEffort`。自检不会调用模型，模型能否使用取决于当前 agy 账号。
+3. 用新会话验证，省略 `conversation_id`、`model` 和 `effort`。任务结果中的 `null` 表示对应参数交给 agy 选择。
+
+要恢复跟随 agy，删除相应字段。若没有其他偏好，保留 `{}` 即可。`defaultAutoApprove` 独立控制审批，未配置时为 `true`，仅在本次调用未传 `auto_approve` 时生效。
 
 ### 环境变量
 
@@ -294,7 +316,7 @@ Windows 上如果无法确认进程身份，`managedProcess` 会显示 `UNKNOWN`
 
 ## 安全与运行边界
 
-- **默认自动审批**：agy 执行命令和写文件不再逐项确认（相当于 agy 的 `--dangerously-skip-permissions`，同时启用 `--sandbox`）。需要逐项确认时传 `auto_approve: false`，或在配置中设置 `defaultAutoApprove: false`。
+- **默认自动审批**。MCP 会传递 `--dangerously-skip-permissions` 和 `--sandbox`。若要遵循本机 agy 的权限规则，传 `auto_approve: false`，或在配置中设置 `defaultAutoApprove: false`。
 - **只读模式**仅用于 `antigravity_ask`。传入 `read_only: true` 后，只允许 AGY 原生读取、搜索和进度工具。MCP 在 `~/.gemini/config/plugins/antigravity-mcp-readonly/` 准备守卫。守卫只在这类任务中生效，`PreToolUse` 钩子会拒绝全部终端命令（包括 `git status`、`rg` 和 `Get-Content`）、编辑、写入和未明确允许的工具。
 - **只读结果核验**会检查工具事件和守卫日志。agy 明确报告禁止工具执行成功时，即使同一步骤先前被拒绝，或任务随后被取消、超时，确认进程停止后仍会报 `READONLY_VIOLATION`。同一步骤的名称或结果相互矛盾、工具无法识别、守卫记录缺失或损坏、禁止步骤无法对应到明确拒绝时，任务不能以只读成功结束（`READONLY_GUARD_UNAVAILABLE`）。宿主可能跳过钩子或在钩子出错后继续执行，MCP 不会自动回滚。必须强制禁止写入时，请使用操作系统的只读挂载或写保护。
 - **不传 `read_only` 的 `ask` 不是只读保护**：它只靠提示词要求 agent 不改文件。能完整取得 git 快照时，结果会附带 `workspaceChanged`；有变化时，`workspaceChangeSummary` 列出最多 20 个仓库根目录相对路径。检查包括 HEAD、暂存内容，以及已有脏文件和未跟踪文件的内容变化；Git 忽略的文件不在检查范围内。无法完整读取时省略这些字段，不能据此认为目录没有变化。这只说明运行期间工作区有变化，不能确定是 agent 改的（你或编辑器也可能同时在改）。这项检查不拦截也不回滚。
@@ -330,6 +352,8 @@ Windows 上如果无法确认进程身份，`managedProcess` 会显示 `UNKNOWN`
 | `AGY_NOT_FOUND` | 安装 agy，或用 `AGY_PATH` 指向它的可执行文件 |
 | `AGY_VERSION_UNSUPPORTED` | 把 agy 升级到 1.1.15 或更高版本 |
 | `AGY_VERSION_UNREADABLE` | 检查 `agy --version` 能否正常输出；确认兼容后可设置 `ANTIGRAVITY_SKIP_VERSION_CHECK=1` |
+| `INVALID_CONFIG` | 检查 `ANTIGRAVITY_CONFIG_PATH` 是否为已存在文件的绝对路径，确认 JSON 只包含支持的字段。恢复默认值时删除字段，避免写入 `null` |
+| 改了模型或强度仍使用旧值 | 重连 MCP，检查客户端实际读取的配置路径，再核对本次调用参数和续接会话保存值，详见[配置](#配置) |
 | `LEASE_RECORD_INVALID` | 保留出错的租约记录并核查路径、权限和进程状态。无法确认所属目录时会阻止其他提交，可用 `--doctor` 复查记录 |
 | `WORKSPACE_BUSY` | 该目录（或其父子目录）已有任务占用，等它结束或先取消 |
 | `LEASE_COORDINATION_BUSY` / `WORKSPACE_LEASE_GENERATION_CHANGED` | 租约正在交接或状态已更新。先查询已有任务，再决定是否重试 |
@@ -367,7 +391,7 @@ Windows 上如果无法确认进程身份，`managedProcess` 会显示 `UNKNOWN`
 
 清理后，该目录可以重新提交任务，再查询这个旧 `taskId` 会返回 `TASK_NOT_FOUND`。已经产生的文件改动和会话记录都会保留；需要续接时，用原 `conversationId` 和原工作目录。
 
-### Windows：缺少 Job 停止凭据与旧版迁移
+### Windows 旧版迁移与 Job 停止凭据
 
 若创建方明确收到启动器创建失败，且原租约世代未变，会直接报告启动错误并释放占用。已确认 worker 退出而证据仍不足时，取消会直接返回诊断。若 CLI 已完成但释放租约或写入终态失败，先用原任务 ID 查询，修复存储问题后重试取消。收尾成功时会恢复原执行状态、回答和用量，不重复执行模型。正式结果保存成功后才清理成功任务的部分结论。
 
@@ -377,15 +401,16 @@ Windows 上如果无法确认进程身份，`managedProcess` 会显示 `UNKNOWN`
 
 ## 更新
 
-先等活动任务结束或将其取消，然后在仓库目录执行：
+先等活动任务结束或将其取消。插件用户按[插件升级步骤](plugin/README.md#升级)操作。源码用户若改过仓库里的 `config.json`，建议先将个人设置移到[外部配置](#配置)，再在仓库目录执行以下命令。
 
 ```powershell
 git pull --ff-only
 npm ci
 npm run build
+node dist/index.js --doctor
 ```
 
-更新后重新连接 MCP。已经在运行的进程不会自动加载新版本；更新不会删除或重跑已有任务。
+更新后重新连接 MCP。已启动的服务不会自动加载新版本。更新会保留已有任务和会话记录，不会重新执行任务。
 
 ## 开发
 
@@ -406,28 +431,15 @@ npm run check
 - `live-print-timeout.mjs`：`--print-timeout` 取值实验。
 - `live-usability.mjs`：终态等待、中断后部分结论/续接与只读守卫验收。
 
-`live-print-timeout.mjs` 比较 `0` 与正数期限（默认 `60s`），要求模型启动一个 90 秒后写入 `background-done.txt` 的后台命令。报告保存到 `audit/print-timeout-*/report.json`，记录 CLI 版本、退出码、结果状态、耗时、终止诊断和完成文件快照。只有确认两组都实际启动了同一后台命令，才可以比较；模型回复 `STARTED` 或改成前台等待都不能单独证明实验有效。
+### 为什么保留 `--print-timeout 0`
 
-报告中的 `backgroundFinished` 仅表示 CLI 退出瞬间是否存在完成文件。人工解读时，应核对工具启动记录，并在命令启动后的预期 90 秒结束时间之后再次检查两个工作区中的文件；提前退出时文件缺失，不能单独证明后台进程被终止。下表中的“正常完成”指完成文件已得到确认，“被终止”需要 CLI 明确终止诊断或后台进程确被提前终止的证据。
+在 agy 1.3.3 的验证中，`--print-timeout` 控制整个 print 模式的运行时长，正数会截断长任务。agy 等待后台命令另有上限，曾观察到 `waiting up to 30m0s`。因此执行器保留 `0`，调用方可用 `execution_timeout_minutes` 限制任务总时长。
 
-| 有效样本的观察结果 | 支持的结论 | 后续决策 |
-| --- | --- | --- |
-| `0` 被终止，正数正常完成 | 该版本的后台存活行为可能与期限有关，单组结果尚不能确定通用规律 | 由人工补充复现证据，另行评审参数调整；当前执行器仍保持 `0` |
-| 两组均正常完成 | 该样本未复现后台终止，无法证明提高期限有收益 | 保持 `0` |
-| 两组均被终止 | 单独修改期限不足以解决已观察到的终止 | 核查 CLI 后台命令及退出处理，保持 `0` |
-| `0` 正常完成，正数被终止 | 该样本不支持提高期限 | 保持 `0`，人工核查正数组的终止原因 |
-| 完成文件缺失，启动记录或终止证据不足 | 尚不能区分未启动、仍在运行或已终止 | 补充人工观察，不据此改参数 |
-| 任一组启动失败、非零退出、结果缺失或触发 15 分钟实验硬期限 | 实验受其他失败影响，不能归因于 `--print-timeout` | 保留原始报告并核查失败原因，不自动重跑或切换模型 |
+若要在其他版本复核，`live-print-timeout.mjs` 会比较 `0` 和正数期限（默认 `60s`），报告位于 `audit/print-timeout-*/report.json`。解读时请注意以下几点。
 
-以上是结果解读规则，不代表已经完成真实实验。T6 仅提供实验脚本和决策依据；生产执行器的 `--print-timeout 0` 保持原值，后续调整须有人工验证结果及明确授权。
-
-**已核实的结论（agy 1.3.3）：保持 `0`。**
-
-- `agy --help` 说明 `--print-timeout` 是整个 print 模式运行的总时限（“0 waits until the turn completes”），不是只针对后台任务的等待时限。改成正数后，耗时较长的正常任务会被 agy 自己中途结束。
-- 真实验收中，agy 把要求在前台运行的命令放到了后台，并在 stderr 输出 `root agent idle; waiting up to 30m0s for 1 background task(s)`。可见“最多等待后台任务 30 分钟”是 agy 内部的独立上限，与 `--print-timeout` 无关。
-- 因此不修改这个参数。需要限制单个任务的总时长时，由调用方传 `execution_timeout_minutes`。
-
-协作规范 Skill 位于 [`plugin/skills/antigravity-delegation/SKILL.md`](plugin/skills/antigravity-delegation/SKILL.md)。
+- 两组都应实际启动同一条后台命令，预期 90 秒后写入 `background-done.txt`。仅回复 `STARTED` 或改为前台执行时，无法比较。
+- `backgroundFinished` 只记录 CLI 退出时文件是否存在。请核对工具记录，等满 90 秒后复查两处工作区，结合终止诊断判断进程是否被提前停止。
+- 启动失败、非零退出、结果缺失或达到 15 分钟实验上限时，请保留报告并排查原因。单次结果不足以判断是否应调整生产参数。
 
 ## 许可证
 
