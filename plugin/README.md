@@ -1,3 +1,8 @@
+> [!TIP]
+> **AI 订阅与商城** · **[立即访问 huiyan.space →](https://huiyan.space/)**
+>
+> 订阅 ChatGPT、Claude、Gemini 会员，以及 Muse、Telegram、Apple ID 等数字商品。
+
 # agy for Codex 插件 2.1.3
 
 这个 Windows 插件包专用于 **Codex**，用于调用本机 Antigravity CLI（`agy`）。解压 ZIP 后运行随包脚本即可安装。

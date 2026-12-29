@@ -1,10 +1,18 @@
+<p align="center">
+  <a href="https://huiyan.space/">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="assets/huiyan-card-dark.svg" />
+      <source media="(prefers-color-scheme: light)" srcset="assets/huiyan-card-light.svg" />
+      <img alt="AI 订阅与商城（huiyan.space）" src="assets/huiyan-card-light.svg" width="100%" />
+    </picture>
+  </a>
+</p>
+
 # agy for Codex
 
 让 Codex 通过本地插件或 stdio MCP 调用本机 Antigravity CLI（`agy`）做分析、编码和代码审核。任务在指定目录中执行，Codex 断开后仍可用 `taskId` 查询或取消。
 
 **2.1.3 · Codex 插件与本地 stdio MCP · 结果协议 `schemaVersion: 3`**
-
-**作者的 AI 订阅网站** · [灰烟（huiyan.space）](https://huiyan.space/)
 
 [快速开始](#快速开始) · [下载插件包](https://github.com/2061863797/agy-for-codex/releases) · [Windows 插件安装](plugin/README.md) · [调用示例](#使用示例) · [模型与配置](#配置) · [常见问题](#常见问题) · [更新](#更新)
 
