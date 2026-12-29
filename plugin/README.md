@@ -97,7 +97,7 @@ Codex 对单次工具调用有自己的等待上限（`tool_timeout_sec`），�
 
 ## 升级
 
-> 若此前安装过旧名称插件 `antigravity-mcp@antigravity-local`，请先确认任务结束并执行 `codex plugin remove antigravity-mcp` 与 `codex plugin marketplace remove antigravity-local`，避免与 `agy-for-codex` 重复注册同一组 `antigravity_*` 工具。
+> 若此前安装过旧名称插件 `antigravity-mcp@antigravity-local`，请先确认任务结束并执行 `codex plugin remove antigravity-mcp@antigravity-local` 与 `codex plugin marketplace remove antigravity-local`，避免与 `agy-for-codex` 重复注册同一组 `antigravity_*` 工具。
 
 1. 等待正在运行的任务结束，或先取消它们。
 2. 把新版本解压到一个**新目录**。
@@ -118,7 +118,7 @@ Codex 对单次工具调用有自己的等待上限（`tool_timeout_sec`），�
 2. 执行卸载命令：
 
    ```powershell
-   codex plugin remove agy-for-codex
+   codex plugin remove agy-for-codex@agy-for-codex-local
    codex plugin marketplace remove agy-for-codex-local
    ```
 
