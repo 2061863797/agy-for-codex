@@ -466,70 +466,8 @@ test('successful tasks return the full text once and leave no partial file', asy
   assert(!fs.existsSync(path.join(home, '.gemini', 'antigravity-mcp-jobs-v1', result.taskId + '.partial.md')));
 });
 
-test('completion wake finds the task in any tool_response shape', async () => {
-  const { extractTask } = await import('../src/hook-wait.js');
-  const result = { schemaVersion: 3, taskId: 'task_1_abcd1234', status: 'RUNNING', response: '' };
-  for (const shape of [result, { structuredContent: result }, { content: [{ type: 'text', text: JSON.stringify(result) }] },
-    [{ type: 'text', text: JSON.stringify(result) }], JSON.stringify(result), { result: JSON.stringify({ content: [{ type: 'text', text: JSON.stringify(result) }] }) }]) {
-    assert.deepEqual(extractTask(shape), { taskId: 'task_1_abcd1234', status: 'RUNNING' }, JSON.stringify(shape));
-  }
-  assert.equal(extractTask({ taskId: '../../etc', status: 'RUNNING' }), undefined);
-  assert.equal(extractTask('not json'), undefined);
-});
-
-test('completion wake wakes once for an uncollected finish, stays silent when the result was returned, and reports timeouts', async () => {
-  const { decideWake } = await import('../src/hook-wait.js');
-  const fast = { pollMs: 20, graceMs: 200 };
-  const payload = (result: Result) => ({ tool_name: 'mcp__plugin_antigravity-mcp_antigravity__antigravity_ask', tool_response: { structuredContent: result } });
-  // 同步调用已直接返回终态：不唤醒。
-  const sync = await run(fixture('wake-sync'), {}, { analysis: true });
-  assert.deepEqual(await decideWake(payload(sync), fast), { exitCode: 0 });
-  // 异步任务结束后没人取结果：唤醒一次，提示里有 taskId 和状态，并标明子 agent。
-  const started = await run(fixture('wake-async'), { delay: 300 }, { asyncMode: true, analysis: true });
-  const woke = await decideWake({ ...payload(started), agent_type: 'general-purpose' }, fast);
-  assert.equal(woke.exitCode, 2); assert.match(woke.message!, new RegExp(started.taskId!)); assert.match(woke.message!, /SUCCESS/);
-  assert.match(woke.message!, /general-purpose/); assert.match(woke.message!, /antigravity_status/);
-  // 结果已由 antigravity_status 返回：不再唤醒。
-  const collected = await run(fixture('wake-collected'), { delay: 300 }, { asyncMode: true, analysis: true });
-  const connection = await connect();
-  try {
-    const waiting = decideWake(payload(collected), fast);
-    const final = await connection.call('antigravity_status', { task_id: collected.taskId!, wait_for: 'terminal', wait_ms: 15000 });
-    assert.equal(final.status, 'SUCCESS'); assert.deepEqual(await waiting, { exitCode: 0 });
-  } finally { await connection.close(); }
-  // 等待超时仍唤醒，说明任务还在运行。
-  const hanging = await run(fixture('wake-timeout'), { hang: true }, { asyncMode: true, analysis: true });
-  try {
-    const timeout = await decideWake(payload(hanging), { ...fast, timeoutMs: 300 });
-    assert.equal(timeout.exitCode, 2); assert.match(timeout.message!, /仍在运行/);
-  } finally { await taskTracker.cancel(hanging.taskId!); }
-});
-
-test('completion wake entry point exits 2 with the message on stderr and 0 on bad input', async () => {
-  const entry = fileURLToPath(new URL('../src/hook-wait.ts', import.meta.url));
-  const finished = await run(fixture('wake-entry'), { delay: 100 }, { asyncMode: true, analysis: true });
-  const invoke = (input: string) => spawnSync(process.execPath, ['--import', 'tsx', entry, '--timeout', '1'], { input, encoding: 'utf8', windowsHide: true,
-    cwd: fileURLToPath(new URL('..', import.meta.url)), env: { ...process.env, ANTIGRAVITY_MCP_STATE_HOME: home } });
-  const woke = invoke(JSON.stringify({ tool_response: { content: [{ type: 'text', text: JSON.stringify(finished) }] } }));
-  assert.equal(woke.status, 2, woke.stderr); assert.match(woke.stderr, new RegExp(finished.taskId!)); assert.equal(woke.stdout, '');
-  for (const bad of ['', 'not json', JSON.stringify({ tool_response: { taskId: 'task_9_missing00', status: 'RUNNING' } })]) {
-    const quiet = invoke(bad); assert.equal(quiet.status, 0, bad + quiet.stderr); assert.equal(quiet.stderr, '');
-  }
-});
-
-test('the Claude Code manifest declares the asyncRewake hook and Codex manifests do not', () => {
+test('Codex manifests do not declare hooks', () => {
   const read = (file: string) => JSON.parse(fs.readFileSync(fileURLToPath(new URL('../plugin/' + file, import.meta.url)), 'utf8'));
-  const hooks = read('claude-plugin.json').hooks;
-  assert.deepEqual(Object.keys(hooks), ['PostToolUse']);
-  assert.equal(hooks.PostToolUse.length, 1);
-  const [hook] = hooks.PostToolUse;
-  assert(new RegExp('^(?:' + hook.matcher + ')$').test('mcp__plugin_antigravity-mcp_antigravity__antigravity_ask'));
-  assert(new RegExp('^(?:' + hook.matcher + ')$').test('mcp__antigravity-mcp__antigravity_code'));
-  assert(!new RegExp('^(?:' + hook.matcher + ')$').test('mcp__plugin_antigravity-mcp_antigravity__antigravity_status'));
-  const handler = hook.hooks[0];
-  assert.equal(handler.asyncRewake, true); assert.equal(handler.command, 'node');
-  assert.deepEqual(handler.args, ['${CLAUDE_PLUGIN_ROOT}/runtime/dist/hook-wait.js', '--timeout', '60']);
-  assert(handler.timeout > 3600, 'Claude Code 的钩子超时必须长于内部 60 分钟等待，否则唤醒会丢');
   const codex = read('plugin.json');
   assert(!('hooks' in codex) && !('hooks' in codex.extensions['com.openai']) && !('hooks' in read('mcp.json')));
 });

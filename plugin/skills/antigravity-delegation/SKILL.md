@@ -5,7 +5,7 @@ description: 在用户明确要求使用 Antigravity MCP 后，委派分析、�
 
 # Antigravity MCP 协作
 
-父 agent 分配任务并验收成果；MCP 调用 agy，返回进度、结果和错误。Codex 和 Claude Code 共用本技能和同一个 MCP 服务。
+父 agent 分配任务并验收成果；MCP 调用 agy，返回进度、结果和错误。
 
 ## 授权与提交
 
@@ -19,15 +19,14 @@ description: 在用户明确要求使用 Antigravity MCP 后，委派分析、�
 
 ## 同步还是异步
 
-- MCP 本身在任务完成时**不会通知你**。例外：Claude Code 装了本插件时，插件自带的完成唤醒钩子会在“仍在运行”的任务结束后，用一条系统提示唤醒你（提示里有 taskId 和结束状态）。Codex 等其他客户端没有唤醒，只能主动查询。
-- 用户指定时照做。否则：在 agy 完成前你没有别的工作可做（例如只是等审核结果）时，用**同步模式并设置 `timeout_minutes`**，取值略小于客户端单次工具调用超时（Codex 看该 MCP 的 `tool_timeout_sec`，Claude Code 看其 MCP 工具超时；不清楚时按 1 分钟以内设置）。到期返回 `RUNNING` 和 `taskId` 时，任务仍在后台继续：有完成唤醒就告诉用户正在等待并结束本回合，被唤醒后再读结果；没有唤醒就改用下面的“等到结束”方式查询。
+- MCP 本身在任务完成时**不会通知你**，只能主动查询。
+- 用户指定时照做。否则：在 agy 完成前你没有别的工作可做（例如只是等审核结果）时，用**同步模式并设置 `timeout_minutes`**，取值略小于客户端单次工具调用超时（Codex 看该 MCP 的 `tool_timeout_sec`；不清楚时按 1 分钟以内设置）。到期返回 `RUNNING` 和 `taskId` 时，任务仍在后台继续，改用下面的“等到结束”方式查询。
 - 只有确实要同时推进其他工作，或有多个互不重叠目录的任务时才用异步（`async_mode: true`）。不要只因为耗时长就选异步，也不要为了异步去制造无关的工作。调用前用一句话说明选择和理由。
 - 只在用户要求时才设置 `execution_timeout_minutes`（限制执行时长，到期会停止任务）。
 
 ## 查询、取消与续接
 
-- 收到完成唤醒后，用 `antigravity_status` 带 `task_id` 读取完整结果，再继续。唤醒说“等待 60 分钟后仍在运行”时，完成唤醒已停止，按下一条自行等待。
-- 没有完成唤醒时，等结果用 `antigravity_status` 带 `task_id`、`wait_for: "terminal"`、`wait_ms: 60000`（Codex 未调大 `tool_timeout_sec` 时用 50000 以内）和 `view: "summary"`。它只在任务结束或出现需要处理的错误时提前返回，普通工具调用不会打断等待；仍在运行时返回进度摘要（已读文件数、命令数、已用时间、阶段），用同样参数再查一次即可。不要用 `after_revision` 按 revision 高频轮询：agy 每读一个文件 revision 就会变化。没有结果依赖时不要循环查询。
+- 等结果用 `antigravity_status` 带 `task_id`、`wait_for: "terminal"`、`wait_ms: 60000`（Codex 未调大 `tool_timeout_sec` 时用 50000 以内）和 `view: "summary"`。它只在任务结束或出现需要处理的错误时提前返回，普通工具调用不会打断等待；仍在运行时返回进度摘要（已读文件数、命令数、已用时间、阶段），用同样参数再查一次即可。不要用 `after_revision` 按 revision 高频轮询：agy 每读一个文件 revision 就会变化。没有结果依赖时不要循环查询。
 - 只想看粗粒度进度时用 `wait_for: "progress"`：阶段变化、每多读 10 个文件或每多跑 5 条命令才返回。
 - 出现请求超时、没有输出、客户端断开、MCP 重启或 `TASK_NOT_FOUND`，都不能证明任务没执行或已经卡死：用原 `taskId` 查询，**绝不重复提交**。
 - 停止任务用 `antigravity_cancel_task`。在确认进程已停止、目录已释放之前，不重新提交，也不抢占该目录。进程身份为 UNKNOWN 不代表已退出，不要按 PID 自行结束进程。

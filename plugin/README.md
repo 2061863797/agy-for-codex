@@ -1,6 +1,6 @@
 # Antigravity MCP 插件 2.1.3
 
-这个 Windows 插件包适用于 **Codex** 和 **Claude Code**。解压 ZIP 后运行随包脚本即可安装。
+这个 Windows 插件包适用于 **Codex**。解压 ZIP 后运行随包脚本即可安装。
 
 - MCP 服务提供 `antigravity_ask`、`antigravity_code`、`antigravity_status`、`antigravity_cancel_task` 四个工具。
 - 协作 Skill `antigravity-delegation` 说明何时委派任务，以及如何等待、续接和验收。
@@ -14,7 +14,7 @@
 2. 安装并登录 agy，确认 `agy --version` 输出 1.1.15 或更高版本（参见 [agy 官方文档](https://antigravity.google/docs/cli/headless/)）。
 3. 把 ZIP 解压到一个**长期保留**的目录，例如 `C:\Tools\antigravity-mcp-plugin-2.1.3`。
 
-   这个目录是本地插件市场的来源，客户端可能另存安装缓存。安装后请保留原目录。解压后，目录里应该直接能看到 `install.ps1`、`plugins`、`.agents`、`.claude-plugin`。
+   这个目录是本地插件市场的来源，客户端可能另存安装缓存。安装后请保留原目录。解压后，目录里应该直接能看到 `install.ps1`、`plugins`、`.agents`。
 
 ## 一键安装
 
@@ -27,15 +27,13 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 脚本会：
 
 1. 检查 Node.js 版本；找不到 agy 时给出提示。
-2. 找出本机已安装的客户端（`codex`、`claude` 命令），只给已安装的客户端注册插件市场 `antigravity-local`。
-3. 在这些客户端中安装插件 `antigravity-mcp`。
+2. 检查本机是否已安装 `codex` 命令，注册本地插件市场 `antigravity-local`。
+3. 在 Codex 中安装插件 `antigravity-mcp`。
 
 常用参数：
 
 | 参数 | 作用 |
 | --- | --- |
-| `-Client codex` / `-Client claude` | 只安装到指定的客户端 |
-| `-Client all` | 两个客户端都安装（任一命令不存在时会失败） |
 | `-DryRun` | 只打印将要执行的命令，不做任何修改 |
 
 安装完成后，重启客户端或重新连接 MCP，确认能看到四个 antigravity 工具。
@@ -44,18 +42,9 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 
 不想运行脚本时，把下面命令中的 `<解压目录>` 换成实际路径。
 
-**Codex**
-
 ```powershell
 codex plugin marketplace add "<解压目录>"
 codex plugin add antigravity-mcp@antigravity-local
-```
-
-**Claude Code**
-
-```powershell
-claude plugin marketplace add "<解压目录>"
-claude plugin install antigravity-mcp@antigravity-local
 ```
 
 ## 指定 agy 路径
@@ -66,7 +55,7 @@ claude plugin install antigravity-mcp@antigravity-local
 
 **默认跟随本机 agy**，无需创建配置文件。MCP 分别选择模型和推理强度，优先使用本次调用传入的 `model` 和 `effort`，其次使用续接会话保存的值，再读取 MCP 配置。仍未指定的项由 agy 决定，任务结果中对应字段为 `null`。
 
-要让 Codex 和 Claude Code 共用一份本机配置，先用 `agy models` 确认可用组合。以 Helium xHigh 为例，将下面的内容保存到插件目录之外，如 `C:\Tools\antigravity\config.json`。只需固定强度时可省略 `defaultModel`。
+要保存一份本机配置，先用 `agy models` 确认可用组合。以 Helium xHigh 为例，将下面的内容保存到插件目录之外，如 `C:\Tools\antigravity\config.json`。只需固定强度时可省略 `defaultModel`。
 
 ```json
 {
@@ -96,7 +85,7 @@ node .\plugins\antigravity-mcp\runtime\dist\index.js --doctor
 - **普通任务默认自动审批**，agy 可以直接执行命令和写入文件。需要遵循本机 agy 权限规则时传 `auto_approve: false`，或在配置文件里设置 `"defaultAutoApprove": false`。
 - 默认不保存原始输出日志。任务返回 `SUCCESS` 后，agent 仍需检查文件改动和测试结果。
 - **只读审核**请用 `antigravity_ask` 并传 `read_only: true`。守卫会限制工具使用，拒绝终端命令和写入，无法提供系统级写保护。出现 `READONLY_VIOLATION` 或 `READONLY_GUARD_UNAVAILABLE` 时，先检查工作区和守卫记录，保留只读保护。
-- **Claude Code** 可通过插件的后台钩子在任务结束后唤醒主会话取结果。**Codex** 使用同步等待，或用 `antigravity_status` 查询结果。
+- 使用同步等待（`timeout_minutes`），或在收到 `RUNNING` 后用 `antigravity_status` 查询结果。
 
 ## 客户端工具超时
 
@@ -108,15 +97,14 @@ node .\plugins\antigravity-mcp\runtime\dist\index.js --doctor
 
 ## 升级
 
-曾使用双锁试验版且手动添加过父端写入钩子时，请在旧任务停止后仅停用那组钩子，保留普通 MCP 和 Claude Code 完成唤醒设置。
+曾使用双锁试验版且手动添加过父端写入钩子时，请在旧任务停止后仅停用那组钩子，保留普通 MCP 设置。
 
 1. 等待正在运行的任务结束，或先取消它们。
 2. 把新版本解压到一个**新目录**。
-3. 移除旧的市场注册（只执行你装过的客户端那一行）：
+3. 移除旧的市场注册：
 
    ```powershell
    codex plugin marketplace remove antigravity-local
-   claude plugin marketplace remove antigravity-local
    ```
 
 4. 在新目录中重新运行 `install.ps1`。
@@ -127,13 +115,11 @@ node .\plugins\antigravity-mcp\runtime\dist\index.js --doctor
 ## 卸载
 
 1. 先确认相关任务已经结束（禁用插件不会自动取消后台任务）。
-2. 执行对应客户端的命令：
+2. 执行卸载命令：
 
    ```powershell
    codex plugin remove antigravity-mcp
    codex plugin marketplace remove antigravity-local
-   claude plugin uninstall antigravity-mcp
-   claude plugin marketplace remove antigravity-local
    ```
 
 3. 之后可以删除解压目录。`.gemini\` 下的任务记录会保留，是否删除由你决定。
@@ -144,11 +130,9 @@ node .\plugins\antigravity-mcp\runtime\dist\index.js --doctor
 install.ps1                         一键安装脚本
 LICENSE                            本项目版权和 MIT 许可文本
 .agents/plugins/marketplace.json    Codex 插件市场清单
-.claude-plugin/marketplace.json     Claude Code 插件市场清单
 plugins/antigravity-mcp/
   LICENSE                          安装后的插件保留本项目许可文本
   plugin.json, mcp.json             Codex 插件清单
-  .claude-plugin/plugin.json        Claude Code 插件清单
-  skills/antigravity-delegation/    协作 Skill（两个客户端共用）
-  runtime/                          MCP 服务、LICENSE 及其依赖（两个客户端共用）
+  skills/antigravity-delegation/    协作 Skill
+  runtime/                          MCP 服务、LICENSE 及其依赖
 ```

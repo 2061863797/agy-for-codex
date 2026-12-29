@@ -1,6 +1,6 @@
 # Antigravity MCP
 
-让 Codex、Claude Code、Cursor 等支持 stdio 的 MCP 客户端调用本机 Antigravity CLI（`agy`）做分析、编码和代码审核。任务在指定目录中执行，客户端断开后仍可用 `taskId` 查询或取消。
+让 Codex、Cursor 等支持 stdio 的 MCP 客户端调用本机 Antigravity CLI（`agy`）做分析、编码和代码审核。任务在指定目录中执行，客户端断开后仍可用 `taskId` 查询或取消。
 
 **2.1.3 · 本地 stdio · 结果协议 `schemaVersion: 3`**
 
@@ -25,7 +25,7 @@
 
 ## 快速开始
 
-Windows 上使用 Codex 或 Claude Code 且已有插件 ZIP 时，可直接按[插件说明](plugin/README.md)安装。其他情况按下面的步骤从源码接入。同一个客户端只需选一种方式。
+Windows 上使用 Codex 且已有插件 ZIP 时，可直接按[插件说明](plugin/README.md)安装。其他情况按下面的步骤从源码接入。同一个客户端只需选一种方式。
 
 ### 1. 准备环境
 
@@ -95,7 +95,7 @@ args = ["C:/Projects/antigravity-mcp/dist/index.js"]
 
 重新连接 MCP，确认能看到四个工具。如果客户端找不到 agy，在服务环境变量 `AGY_PATH` 中填写可执行文件的绝对路径。需要指定模型时见[配置](#配置)。
 
-### 另一种方式：Codex / Claude Code 插件（Windows）
+### 另一种方式：Codex 插件（Windows）
 
 插件包自带运行时、依赖和协作 Skill，不需要保留源码仓库。在仓库目录生成插件包：
 
@@ -109,7 +109,7 @@ npm run package:plugin
 powershell -ExecutionPolicy Bypass -File .\install.ps1
 ```
 
-脚本会为本机能找到的 Codex 和 Claude Code 安装插件。参数、升级和卸载方法见[插件说明](plugin/README.md)。插件自带[协作 Skill](plugin/skills/antigravity-delegation/SKILL.md)，在对话中明确要求使用 Antigravity MCP 后才会委派任务。
+脚本会为本机 Codex 安装插件。参数、升级和卸载方法见[插件说明](plugin/README.md)。插件自带[协作 Skill](plugin/skills/antigravity-delegation/SKILL.md)，在对话中明确要求使用 Antigravity MCP 后才会委派任务。
 
 ## 使用示例
 
@@ -146,37 +146,9 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 
 返回结果里有 `taskId`，之后用它查询或取消。
 
-### 完成唤醒（仅 Claude Code 插件）
-
-MCP 协议本身没有“任务完成后唤醒 agent”的机制。以插件方式装进 Claude Code 时，插件自带一个后台钩子（Claude Code 的 `asyncRewake`）：
-
-- `antigravity_ask` / `antigravity_code` 返回“仍在运行”（异步启动，或同步等待到期）后，钩子在后台等任务结束，再以一条系统提示唤醒 Claude，提示里有 `taskId` 和结束状态。会话空闲时也会立即唤醒。
-- 结果已经由 `antigravity_ask` / `antigravity_code`（同步完成）、`antigravity_status` 或 `antigravity_cancel_task` 返回过的任务不会再唤醒。
-- 最多等 60 分钟；到时任务仍在运行，也会唤醒一次并说明，之后需要自己用 `wait_for: "terminal"` 等待。
-- 子 agent 启动的任务会唤醒主会话，提示里标明是哪个子 agent 启动的。
-- 限制：Codex 等其他客户端没有这个机制；`claude -p` 非交互模式结束时会终止后台钩子；钩子按默认状态目录（用户主目录）查找任务，如果给 MCP 服务设置了 `ANTIGRAVITY_MCP_STATE_HOME`，需要在启动 Claude Code 的环境里设置同样的值。
-- 不通过插件、手动注册 MCP 服务时，可以在 Claude Code 的 `settings.json` 里加同样的钩子：
-
-```json
-{
-  "hooks": {
-    "PostToolUse": [
-      {
-        "matcher": "mcp__.*__antigravity_(ask|code)",
-        "hooks": [
-          { "type": "command", "command": "node", "args": ["<本仓库>/dist/hook-wait.js", "--timeout", "60"], "asyncRewake": true, "timeout": 3700 }
-        ]
-      }
-    ]
-  }
-}
-```
-
-钩子的 `timeout`（秒）必须比 `--timeout`（分钟）长，否则 Claude Code 会先结束钩子，唤醒就丢了。
-
 ### 等待结果
 
-MCP 在任务完成时**不会**主动通知调用方（上面的 Claude Code 完成唤醒除外）。需要结果时：
+MCP 在任务完成时**不会**主动通知调用方。需要结果时：
 
 ```json
 {
@@ -240,7 +212,7 @@ Windows 上如果无法确认进程身份，`managedProcess` 会显示 `UNKNOWN`
 | `cli_mode` | `accept-edits` | 需要规划流程时传 `plan` |
 | `auto_approve` | 取 `defaultAutoApprove`，缺省为 `true` | 自动批准命令和文件写入，传 `false` 时遵循本机 agy 的权限配置 |
 | `read_only` | `false` | 仅 `antigravity_ask`：只允许原生读取、搜索及进度工具；终端和编辑不可用 |
-| `async_mode` | `false` | `true` 时立即返回 `taskId`，之后按 ID 查询。Claude Code 插件另有完成唤醒钩子 |
+| `async_mode` | `false` | `true` 时立即返回 `taskId`，之后按 ID 查询 |
 | `timeout_minutes` | 不限 | 只限制同步等待时长；到期返回 `taskId`，任务继续运行。建议设为略小于客户端工具超时 |
 | `execution_timeout_minutes` | 不限 | 限制任务本身的执行时长；到期停止任务 |
 | `conversation_id` | 无 | 续接已有会话 |
@@ -333,7 +305,7 @@ ANTIGRAVITY_CONFIG_PATH = "C:/Tools/antigravity/config.json"
   - worker 本身崩溃后的自动清理只在 Windows 上支持。旧 Linux 任务记录如果没有清理令牌，执行已启动时需要人工核对遗留进程，不能自动确认停止或接管目录。
 - **识别假成功**：agy 退出时如果终止了仍在运行的后台命令，结果标为 `CLI_BACKGROUND_ABORTED`，并把已有回答作为部分结果保留。
 
-**不提供的功能**：HTTP/SSE 传输、工作区隔离或备份、自动回滚、自动重试、自动换模型、MCP 协议原生的异步任务完成通知（仅 Claude Code 插件提供完成唤醒钩子）、运行中回答 agy 的交互提问。
+**不提供的功能**：HTTP/SSE 传输、工作区隔离或备份、自动回滚、自动重试、自动换模型、异步任务完成通知、运行中回答 agy 的交互提问。
 
 ## 数据存放位置
 
@@ -397,7 +369,7 @@ ANTIGRAVITY_CONFIG_PATH = "C:/Tools/antigravity/config.json"
 
 若创建方明确收到启动器创建失败，且原租约世代未变，会直接报告启动错误并释放占用。已确认 worker 退出而证据仍不足时，取消会直接返回诊断。若 CLI 已完成但释放租约或写入终态失败，先用原任务 ID 查询，修复存储问题后重试取消。收尾成功时会恢复原执行状态、回答和用量，不重复执行模型。正式结果保存成功后才清理成功任务的部分结论。
 
-- 升级前先在原客户端停止并确认所有任务结束，然后更换包、重连。同一状态目录不要混跑旧客户端与新版：旧版不会理解新退出凭据。旧双锁试验版留下的有效 Job 凭据可以识别；不会复用、安装或自动删除它的文件锁记录。如曾手动在 Codex 或 Claude 增加双锁写入钩子，请在旧任务退出后仅停用那组钩子，保留普通 MCP 与 Claude 完成唤醒设置。
+- 升级前先在原客户端停止并确认所有任务结束，然后更换包、重连。同一状态目录不要混跑旧客户端与新版：旧版不会理解新退出凭据。旧双锁试验版留下的有效 Job 凭据可以识别；不会复用、安装或自动删除它的文件锁记录。如曾手动在 Codex 增加双锁写入钩子，请在旧任务退出后仅停用那组钩子，保留普通 MCP 设置。
 - 达到准备阶段且确认未尝试启动时，租约可以正常释放。已经尝试启动但没有有效凭据、旧版没有记录这类凭据，或突然断电/见证进程一起终止都不会自动放行。可先查询、重试取消；重启不会凭空生成旧 Job 的凭据。若 Windows 在创建挂起进程和加入 Job 之间被强制中断，未执行的进程可能需要人工核对；没有充分证据仍不自动解锁。
 - 如果原版本已无法给出凭据，只能由操作者确认这是同一台机器的旧任务、所有相关执行进程均已停止之后，备份并单独移出与该任务 ID 对应的工作区租约记录。保留任务、会话和项目文件。不要仅凭 PID 不存在、等待超时或状态页面显示失败清理占用。
 

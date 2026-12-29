@@ -49,12 +49,6 @@ export function removeTemporaryOutput(id: string): void {
     catch (error) { logger.warn('Temporary task file cleanup failed:', error); }
   }
 }
-export const collectedFile = (id: string) => taskPath(id, 'collected');
-// 已返回过终态结果的任务跳过 Claude Code 重复唤醒。
-export function markCollected(id: string): void {
-  try { fs.writeFileSync(collectedFile(id), new Date().toISOString(), { mode: 0o600 }); } catch { /* 标记失败只会多一次唤醒。 */ }
-}
-export function isCollected(id: string): boolean { return fs.existsSync(collectedFile(id)); }
 // 读取部分结论的尾部；文件不存在或不可读时返回 null，不影响任务状态。
 export function readPartialTail(id: string, maxChars = 8000): string | null {
   try {
@@ -149,7 +143,7 @@ export function pruneTasks(): void {
   }
   completed.sort((left, right) => right.finished - left.finished);
   for (const { id } of completed.slice(100)) {
-    for (const file of [taskFile(id), partialFile(id), guardLogFile(id), collectedFile(id)]) {
+    for (const file of [taskFile(id), partialFile(id), guardLogFile(id)]) {
       try { fs.unlinkSync(file); }
       catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
     }
