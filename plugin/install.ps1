@@ -1,6 +1,6 @@
 ﻿<#
 .SYNOPSIS
-  把本目录注册为本地插件市场，并在 Codex 中安装 Antigravity MCP 插件。
+  把本目录注册为本地插件市场，并在 Codex 中安装 agy for Codex 插件。
 .PARAMETER DryRun
   只打印将要执行的命令，不做任何修改。
 .EXAMPLE
@@ -11,11 +11,11 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
-$marketplace = 'antigravity-local'
-$plugin = 'antigravity-mcp'
+$marketplace = 'agy-for-codex-local'
+$plugin = 'agy-for-codex'
 
-if (-not (Test-Path -LiteralPath (Join-Path $root 'plugins\antigravity-mcp\runtime\dist\index.js'))) {
-  throw '安装包不完整：缺少 plugins\antigravity-mcp\runtime。请完整解压 ZIP 后在解压目录中运行本脚本。'
+if (-not (Test-Path -LiteralPath (Join-Path $root 'plugins\agy-for-codex\runtime\dist\index.js'))) {
+  throw '安装包不完整：缺少 plugins\agy-for-codex\runtime。请完整解压 ZIP 后在解压目录中运行本脚本。'
 }
 
 # 运行环境检查：Node.js 是必需的，agy 缺失只提示（安装插件本身不需要 agy）。
@@ -54,6 +54,6 @@ Invoke-Step 'codex' @('plugin', 'add', "$plugin@$marketplace")
 
 if ($DryRun) { Write-Host "`n（DryRun：以上命令未执行）" }
 else {
-  Write-Host "`n安装完成。请重启客户端或重新连接 MCP，确认可以看到四个 antigravity 工具。"
+  Write-Host "`n安装完成。请重启 Codex 或重新连接 MCP，确认可以看到四个 antigravity 工具。"
   Write-Host '不要移动或删除本目录：Codex 的插件市场登记在这里。'
 }

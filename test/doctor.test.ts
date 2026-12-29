@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import childProcess from 'node:child_process';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
@@ -22,9 +23,11 @@ async function withEnv<T>(values: Record<string, string | undefined>, action: ()
   finally { for (const [key, value] of Object.entries(previous)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; } }
 }
 
-test('doctor passes every check without starting a model', async () => {
+test('doctor passes every check without starting a model', async t => {
+  t.mock.method(os, 'homedir', () => path.join(root, 'doctor-home'));
   const state = path.join(root, 'state-ok'), starts = path.join(root, 'models-ok'); fs.mkdirSync(state);
-  await withEnv({ ANTIGRAVITY_MCP_STATE_HOME: state, TEST_AGY_VERSION: 'agy 1.3.0', TEST_MODEL_STARTS: starts, ANTIGRAVITY_SKIP_VERSION_CHECK: undefined }, async () => {
+  await withEnv({ ANTIGRAVITY_MCP_STATE_HOME: state, ANTIGRAVITY_CONFIG_PATH: undefined,
+    TEST_AGY_VERSION: 'agy 1.3.0', TEST_MODEL_STARTS: starts, ANTIGRAVITY_SKIP_VERSION_CHECK: undefined }, async () => {
     const report = await runDoctor({ cliPath: process.execPath, cliArgsPrefix: [fakeCli('ok')], platform: 'win32', languageMode: () => 'FullLanguage\r\n' });
     assert.equal(report.ok, true, JSON.stringify(report));
     assert.deepEqual(report.checks.map(item => item.name), ['agy', 'readonlyGuard', 'config', 'stateDir', 'powershell']);
@@ -56,6 +59,62 @@ test('doctor reports unsupported agy, constrained PowerShell and unwritable stat
     const unreadable = await runDoctor({ cliPath: process.execPath, cliArgsPrefix: [fakeCli('throws')], platform: 'win32', languageMode: () => { throw new Error('blocked'); } });
     assert.equal(check(unreadable, 'powershell').ok, false); assert.match(String(check(unreadable, 'powershell').detail.error), /blocked/);
   });
+});
+
+test('doctor retries one timed-out PowerShell probe with isolated stdio and module loading', async t => {
+  t.mock.method(os, 'homedir', () => path.join(root, 'timeout-home'));
+  const state = path.join(root, 'state-powershell-timeout'); fs.mkdirSync(state);
+  const calls: { file: string; args: readonly string[]; options: { stdio?: unknown; env?: NodeJS.ProcessEnv } }[] = [];
+  let attempts = 0;
+  t.mock.method(childProcess, 'execFileSync', ((file: string, args: readonly string[], options: { stdio?: unknown; env?: NodeJS.ProcessEnv }) => {
+    calls.push({ file, args, options });
+    attempts++;
+    if (attempts === 1) throw Object.assign(new Error('PowerShell timed out'), { code: 'ETIMEDOUT' });
+    return 'FullLanguage\r\n';
+  }) as typeof childProcess.execFileSync);
+  await withEnv({ ANTIGRAVITY_MCP_STATE_HOME: state, TEST_AGY_VERSION: 'agy 1.3.0', ANTIGRAVITY_SKIP_VERSION_CHECK: undefined }, async () => {
+    const report = await runDoctor({ cliPath: process.execPath, cliArgsPrefix: [fakeCli('powershell-timeout')], platform: 'win32' });
+    assert.equal(check(report, 'powershell').ok, true, JSON.stringify(report));
+  });
+  assert.equal(attempts, 2);
+  assert.equal(calls.length, 2);
+  assert.deepEqual(calls[0].options.stdio, ['ignore', 'pipe', 'ignore']);
+  assert.deepEqual(calls[1].options.stdio, ['ignore', 'pipe', 'ignore']);
+  assert.match(String(calls[0].args[3]), /\$PSModuleAutoLoadingPreference='None'/);
+  assert.equal(calls[0].options.env?.SystemRoot, process.env.SystemRoot ?? 'C:\\Windows');
+  assert.equal(typeof calls[0].options.env?.ComSpec, 'string');
+});
+
+test('doctor does not retry a non-timeout PowerShell probe failure', async t => {
+  t.mock.method(os, 'homedir', () => path.join(root, 'error-home'));
+  const state = path.join(root, 'state-powershell-error'); fs.mkdirSync(state);
+  let attempts = 0;
+  t.mock.method(childProcess, 'execFileSync', (() => {
+    attempts++;
+    throw Object.assign(new Error('PowerShell access denied'), { code: 'EACCES' });
+  }) as typeof childProcess.execFileSync);
+  await withEnv({ ANTIGRAVITY_MCP_STATE_HOME: state, TEST_AGY_VERSION: 'agy 1.3.0', ANTIGRAVITY_SKIP_VERSION_CHECK: undefined }, async () => {
+    const report = await runDoctor({ cliPath: process.execPath, cliArgsPrefix: [fakeCli('powershell-error')], platform: 'win32' });
+    assert.equal(check(report, 'powershell').ok, false);
+    assert.match(String(check(report, 'powershell').detail.error), /access denied/);
+  });
+  assert.equal(attempts, 1);
+});
+
+test('doctor fails after two consecutive PowerShell timeouts', async t => {
+  t.mock.method(os, 'homedir', () => path.join(root, 'two-timeouts-home'));
+  const state = path.join(root, 'state-powershell-two-timeouts'); fs.mkdirSync(state);
+  let attempts = 0;
+  t.mock.method(childProcess, 'execFileSync', (() => {
+    attempts++;
+    throw Object.assign(new Error('PowerShell timed out'), { code: 'ETIMEDOUT' });
+  }) as typeof childProcess.execFileSync);
+  await withEnv({ ANTIGRAVITY_MCP_STATE_HOME: state, TEST_AGY_VERSION: 'agy 1.3.0', ANTIGRAVITY_SKIP_VERSION_CHECK: undefined }, async () => {
+    const report = await runDoctor({ cliPath: process.execPath, cliArgsPrefix: [fakeCli('powershell-two-timeouts')], platform: 'win32' });
+    assert.equal(check(report, 'powershell').ok, false);
+    assert.match(String(check(report, 'powershell').detail.error), /timed out/);
+  });
+  assert.equal(attempts, 2);
 });
 
 test('doctor inspects the managed guard and CLI hook status without installing, repairing or invoking a model', async t => {

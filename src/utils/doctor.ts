@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import childProcess from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { getAgyExecutablePath } from './paths.js';
 import { ensureAgyVersion, MIN_AGY_VERSION } from './agy-version.js';
@@ -9,6 +9,7 @@ import { failureCode } from './task-result.js';
 import { powershellPath } from './process-identity.js';
 import { checkWorkspaceRecords } from './workspace-lease.js';
 import { READONLY_PLUGIN, readonlyDirectory, verifyReadonlyGuard } from './readonly-guard.js';
+import { windowsEnvironment } from './windows-job.js';
 
 export interface DoctorCheck { name: 'agy' | 'config' | 'stateDir' | 'powershell' | 'readonlyGuard'; ok: boolean; skipped?: boolean; detail: Record<string, unknown> }
 export interface DoctorReport { ok: boolean; checks: DoctorCheck[] }
@@ -69,7 +70,7 @@ function checkReadonlyGuard(executable: string | undefined, prefix: string[]): D
     note: '守卫文件有效，无法从 agy plugin list --json 确认启用状态。' } };
   if (!executable) return unknown;
   try {
-    const plugins: unknown = JSON.parse(execFileSync(executable, [...prefix, 'plugin', 'list', '--json'],
+    const plugins: unknown = JSON.parse(childProcess.execFileSync(executable, [...prefix, 'plugin', 'list', '--json'],
       { encoding: 'utf8', windowsHide: true, timeout: 5000, stdio: ['ignore', 'pipe', 'pipe'] }));
     if (!Array.isArray(plugins)) return unknown;
     const plugin = plugins.find(item => item?.name === READONLY_PLUGIN && typeof item.path === 'string'
@@ -133,8 +134,25 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
     checks.push({ name: 'powershell', ok: true, skipped: true, detail: { reason: '仅 Windows 的 Job 启动器需要 PowerShell FullLanguage' } });
   } else {
     try {
-      const mode = (options.languageMode ?? (() => execFileSync(powershellPath, ['-NoProfile', '-NonInteractive', '-Command',
-        '$ExecutionContext.SessionState.LanguageMode'], { encoding: 'utf8', timeout: 10000, windowsHide: true })))().trim();
+      const probe = options.languageMode ?? (() => {
+        const probeOptions = {
+          encoding: 'utf8' as const,
+          timeout: 10000,
+          windowsHide: true,
+          stdio: ['ignore', 'pipe', 'ignore'] as ['ignore', 'pipe', 'ignore'],
+          env: windowsEnvironment(process.env),
+        };
+        for (let attempt = 0; ; attempt++) {
+          try {
+            return String(childProcess.execFileSync(powershellPath, ['-NoProfile', '-NonInteractive', '-Command',
+              "$PSModuleAutoLoadingPreference='None'; $ExecutionContext.SessionState.LanguageMode"], probeOptions));
+          } catch (error) {
+            if (attempt === 0 && (error as NodeJS.ErrnoException).code === 'ETIMEDOUT') continue;
+            throw error;
+          }
+        }
+      });
+      const mode = probe().trim();
       checks.push({ name: 'powershell', ok: mode === 'FullLanguage', detail: { path: powershellPath, languageMode: mode,
         ...(mode === 'FullLanguage' ? {} : { hint: 'ConstrainedLanguage 等受限模式会让 Add-Type 编译的 Job 启动器失败；需由管理员调整 AppLocker/WDAC 策略后才能运行任务。' }) } });
     } catch (error) { checks.push({ name: 'powershell', ok: false, detail: { path: powershellPath, error: message(error) } }); }

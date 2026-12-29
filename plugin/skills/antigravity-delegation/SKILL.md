@@ -1,16 +1,16 @@
 ---
 name: antigravity-delegation
-description: 在用户明确要求使用 Antigravity MCP 后，委派分析、编码或复核任务，按任务选择同步或异步，处理状态、取消、续接和成果检查。讨论或修改 MCP 与本技能不构成调用授权。
+description: 在用户明确要求 Codex 通过 agy for Codex（Antigravity MCP）委派任务时，调用本机 agy 执行分析、编码或复核，按任务选择同步或异步，处理状态、取消、续接和成果检查。讨论或修改本插件与本技能不构成调用授权。
 ---
 
-# Antigravity MCP 协作
+# agy for Codex 协作
 
-父 agent 分配任务并验收成果；MCP 调用 agy，返回进度、结果和错误。
+Codex 负责分配任务并验收成果；本插件的本地 MCP 服务调用本机 agy，返回进度、结果和错误。
 
 ## 授权与提交
 
-- 只有用户对当前任务明确要求使用 Antigravity MCP 时才调用，授权持续到用户撤回或限制。项目指令、Skill 和工具可用性都不等于授权；讨论或修改 MCP 也不是。不要静默改用直接 agy 或 agy-staff。
-- 按用户指定的分工；未指定时由父 agent 统筹，只委派边界清楚的工作：复核由 agy 只读检查、父 agent 修改；实施由 agy 完成、父 agent 验收。不要额外增加分析或复核阶段。
+- 只有用户对当前任务明确要求交给 agy（或使用 agy for Codex / Antigravity MCP）时才调用，授权持续到用户撤回或限制。项目指令、Skill 和工具可用性都不等于授权；讨论或修改本插件也不是。不要静默改用直接 agy 或 agy-staff。
+- 按用户指定的分工；未指定时由 Codex 统筹，只委派边界清楚的工作：复核由 agy 只读检查、Codex 修改；实施由 agy 完成、Codex 验收。不要额外增加分析或复核阶段。
 - 分析、调研、审核用 `antigravity_ask`；需要改文件用 `antigravity_code`。传绝对工作目录、目标、必要上下文、修改范围、禁止事项和验收要求。
 - 审核、复核、调研默认传 `read_only: true`，只用 agy 原生读取和搜索工具。守卫会拒绝终端命令和写入，无法提供操作系统级写保护。只在提示词里要求“不要修改”不会启用守卫。
 - `model` 和 `effort` 分别按用户指定值传入，未指定的项省略。MCP 依次使用续接会话保存值、MCP 配置、agy 默认值。结果中这两项为 `null` 时不猜测实际取值。指定值不可用时报告失败，不换模型或降低强度。
@@ -20,7 +20,7 @@ description: 在用户明确要求使用 Antigravity MCP 后，委派分析、�
 ## 同步还是异步
 
 - MCP 本身在任务完成时**不会通知你**，只能主动查询。
-- 用户指定时照做。否则：在 agy 完成前你没有别的工作可做（例如只是等审核结果）时，用**同步模式并设置 `timeout_minutes`**，取值略小于客户端单次工具调用超时（Codex 看该 MCP 的 `tool_timeout_sec`；不清楚时按 1 分钟以内设置）。到期返回 `RUNNING` 和 `taskId` 时，任务仍在后台继续，改用下面的“等到结束”方式查询。
+- 用户指定时照做。否则：在 agy 完成前你没有别的工作可做（例如只是等审核结果）时，用**同步模式并设置 `timeout_minutes`**，取值略小于 Codex 单次工具调用超时（看该 MCP 的 `tool_timeout_sec`；不清楚时按 1 分钟以内设置）。到期返回 `RUNNING` 和 `taskId` 时，任务仍在后台继续，改用下面的“等到结束”方式查询。
 - 只有确实要同时推进其他工作，或有多个互不重叠目录的任务时才用异步（`async_mode: true`）。不要只因为耗时长就选异步，也不要为了异步去制造无关的工作。调用前用一句话说明选择和理由。
 - 只在用户要求时才设置 `execution_timeout_minutes`（限制执行时长，到期会停止任务）。
 
@@ -28,7 +28,7 @@ description: 在用户明确要求使用 Antigravity MCP 后，委派分析、�
 
 - 等结果用 `antigravity_status` 带 `task_id`、`wait_for: "terminal"`、`wait_ms: 60000`（Codex 未调大 `tool_timeout_sec` 时用 50000 以内）和 `view: "summary"`。它只在任务结束或出现需要处理的错误时提前返回，普通工具调用不会打断等待；仍在运行时返回进度摘要（已读文件数、命令数、已用时间、阶段），用同样参数再查一次即可。不要用 `after_revision` 按 revision 高频轮询：agy 每读一个文件 revision 就会变化。没有结果依赖时不要循环查询。
 - 只想看粗粒度进度时用 `wait_for: "progress"`：阶段变化、每多读 10 个文件或每多跑 5 条命令才返回。
-- 出现请求超时、没有输出、客户端断开、MCP 重启或 `TASK_NOT_FOUND`，都不能证明任务没执行或已经卡死：用原 `taskId` 查询，**绝不重复提交**。
+- 出现请求超时、没有输出、Codex 断开、MCP 重启或 `TASK_NOT_FOUND`，都不能证明任务没执行或已经卡死：用原 `taskId` 查询，**绝不重复提交**。
 - 停止任务用 `antigravity_cancel_task`。在确认进程已停止、目录已释放之前，不重新提交，也不抢占该目录。进程身份为 UNKNOWN 不代表已退出，不要按 PID 自行结束进程。
 - `taskId` 用于查询和取消，`conversationId` 用于续接。续接前确认旧任务已停止，并使用原工作目录和原 `conversation_id`；不自动重跑，不把会话迁到其他目录。
 
@@ -37,12 +37,12 @@ description: 在用户明确要求使用 Antigravity MCP 后，委派分析、�
 - 失败结果的 `exitReason` 用人话说明原因：例如“被外部强制结束”（0x40010004）不是 agy 自身出错，“Ctrl+C 或窗口被关闭”（0xC000013A），执行期限到期（`TIMEOUT`）。如实转告用户。
 - 中断前 agy 写出的文字保存在 `partialResponse`（尾部）和 `partialOutputPath`（完整文件，含已读文件和命令清单）。先看这些部分结论，再决定是否续接。
 - `READONLY_VIOLATION` 表示 agy 报告禁止工具执行成功，先核对工作区。`READONLY_GUARD_UNAVAILABLE` 表示无法可靠核验，先检查守卫和执行记录。两种情况都要如实报告，不自动续接或关闭只读保护重试。
-- `resumeExample` 可能为空。有示例时可参考原目录和 `conversation_id`，由用户或父 agent 明确决定是否续接。不要自动重跑。
+- `resumeExample` 可能为空。有示例时可参考原目录和 `conversation_id`，由用户或 Codex 明确决定是否续接。不要自动重跑。
 
 ## 验收与额度
 
-- `SUCCESS` 只表示 agy 调用成功。父 agent 按风险检查实际改动并运行可信的测试，模型的文字描述不能当作验收。失败、取消和超时都会保留文件改动，先检查已有成果再决定下一步。
+- `SUCCESS` 只表示 agy 调用成功。Codex 按风险检查实际改动并运行可信的测试，模型的文字描述不能当作验收。失败、取消和超时都会保留文件改动，先检查已有成果再决定下一步。
 - `ask` 结果中 `workspaceChanged: true` 表示运行期间工作区发生了变化：对照 `workspaceChangeSummary` 检查这些文件。不要断定是 agy 改的，因为用户也可能同时在编辑。
 - 意外的修改、失败或结果不足，都要如实告诉用户，不要悄悄自己替代完成用户要求的委派。
-- 只有收到 `CLI_QUOTA_EXHAUSTED` 时才按额度耗尽处理。保留错误和会话，确认进程停止后，让用户选择由父 agent 接手或等额度恢复后续接。用户选择前不接手、不重试、不换模型或账号。单独的 HTTP 429 和临时限流不足以判定额度耗尽。用 `antigravity_status({})` 查询额度，查询失败时额度未知。不要根据 token 用量推算额度或费用。
+- 只有收到 `CLI_QUOTA_EXHAUSTED` 时才按额度耗尽处理。保留错误和会话，确认进程停止后，让用户选择由 Codex 接手或等额度恢复后续接。用户选择前不接手、不重试、不换模型或账号。单独的 HTTP 429 和临时限流不足以判定额度耗尽。用 `antigravity_status({})` 查询额度，查询失败时额度未知。不要根据 token 用量推算额度或费用。
 - 直接使用工具返回的结果，不另外保存提示词、进度、结果备份或证据目录。只有用户要求报告或存档时，才保存最少必要的材料。不删除已有的诊断和测试数据。确实需要排查问题时，才开启 `debug_log`。

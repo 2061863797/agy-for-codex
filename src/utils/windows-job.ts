@@ -7,7 +7,7 @@ import { publishNewText, stateHome } from './task-store.js';
 import { rememberIdentity, requireSelfIdentity, powershellPath } from './process-identity.js';
 
 // MCP 客户端可能只传递少量环境变量。worker 和 agy 都要能按名称启动 PowerShell 与守卫批处理。
-function windowsEnvironment(input: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+export function windowsEnvironment(input: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const env = { ...input };
   const root = process.env.SystemRoot || 'C:\\Windows';
   const system = path.join(root, 'System32');
