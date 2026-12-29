@@ -97,20 +97,21 @@ Codex 对单次工具调用有自己的等待上限（`tool_timeout_sec`），�
 
 ## 升级
 
-> 若此前安装过旧名称插件 `antigravity-mcp@antigravity-local`，请先确认任务结束并执行 `codex plugin remove antigravity-mcp@antigravity-local` 与 `codex plugin marketplace remove antigravity-local`，避免与 `agy-for-codex` 重复注册同一组 `antigravity_*` 工具。
+> 若此前安装过旧名称插件 `antigravity-mcp@antigravity-local`，请先确认任务结束并执行 `codex plugin remove antigravity-mcp@antigravity-local` 与 `codex plugin marketplace remove antigravity-local`，避免与 `agy-for-codex` 重复注册同一组 `antigravity_*` 工具。若之前将环境变量 `ANTIGRAVITY_CONFIG_PATH` 指向旧目录配置文件（如 `...\antigravity-mcp\config.json`），该配置可直接沿用；如需迁移路径，请先更新环境变量并重启 Codex，再删除旧文件，以免旧进程报 `INVALID_CONFIG`。
 
 1. 等待正在运行的任务结束，或先取消它们。
 2. 把新版本解压到一个**新目录**。
-3. 移除旧的市场注册：
+3. 移除旧版本插件与市场注册：
 
    ```powershell
+   codex plugin remove agy-for-codex@agy-for-codex-local
    codex plugin marketplace remove agy-for-codex-local
    ```
 
 4. 在新目录中重新运行 `install.ps1`。
 5. 重新连接 MCP，检查四个工具和模型配置。确认新版本可用后，再删除旧目录。
 
-如果没有先执行第 3 步，脚本检测到同名市场后会停止并提示，不会静默装上旧版本。
+如果没有先执行第 3 步（或未移除旧名称市场 `antigravity-local`），脚本检测到已注册的市场后会停止并提示，不会静默装上旧版本或重复注册工具。
 
 ## 卸载
 

@@ -13,6 +13,8 @@ $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 $marketplace = 'agy-for-codex-local'
 $plugin = 'agy-for-codex'
+$legacyMarketplace = 'antigravity-local'
+$legacyPlugin = 'antigravity-mcp'
 
 if (-not (Test-Path -LiteralPath (Join-Path $root 'plugins\agy-for-codex\runtime\dist\index.js'))) {
   throw '安装包不完整：缺少 plugins\agy-for-codex\runtime。请完整解压 ZIP 后在解压目录中运行本脚本。'
@@ -28,7 +30,8 @@ $agyFound = $env:AGY_PATH -or (Get-Command agy -ErrorAction SilentlyContinue) -o
 if (-not $agyFound) { Write-Warning '未找到 agy。插件可以安装，但运行任务前需要安装并登录 agy，或设置 AGY_PATH。' }
 
 if (-not (Get-Command codex -ErrorAction SilentlyContinue)) {
-  throw '未找到 codex 命令。请先安装 Codex CLI。'
+  if ($DryRun) { Write-Warning '未找到 codex 命令。正式安装前请先安装 Codex CLI。' }
+  else { throw '未找到 codex 命令。请先安装 Codex CLI。' }
 }
 
 function Invoke-Step([string]$Executable, [string[]]$Arguments) {
@@ -38,16 +41,31 @@ function Invoke-Step([string]$Executable, [string[]]$Arguments) {
   if ($LASTEXITCODE -ne 0) { throw "$Executable 执行失败（退出码 $LASTEXITCODE）。" }
 }
 
-# 同名市场已注册时不覆盖，避免静默安装旧目录中的旧版本。
-function Test-Registered {
-  if ($DryRun) { return $false }
+# 同名或旧名市场已注册时不覆盖，避免静默安装旧目录中的旧版本或重复注册相同工具。
+function Get-RegisteredMarketplaces {
+  if ($DryRun) { return @() }
   $lines = & codex plugin marketplace list
-  return [bool]($lines | Where-Object { ($_ -split '\s+')[0] -eq $marketplace })
+  if ($LASTEXITCODE -ne 0) { throw "codex plugin marketplace list 执行失败（退出码 $LASTEXITCODE）。" }
+  return @($lines | ForEach-Object { ($_ -split '\s+')[0] } | Where-Object { $_ })
 }
 
 Write-Host "`n== Codex =="
-if (Test-Registered) {
-  throw "Codex 已注册名为 $marketplace 的插件市场（可能指向旧版本目录）。如需升级，先运行：codex plugin marketplace remove $marketplace，然后重新运行本脚本。"
+$registered = Get-RegisteredMarketplaces
+if ($registered -contains $legacyMarketplace) {
+  throw @"
+Codex 已注册旧名称插件市场 $legacyMarketplace。为避免与 $plugin 重复注册相同的 antigravity_* 工具，请先结束活动任务并运行：
+  codex plugin remove $legacyPlugin@$legacyMarketplace
+  codex plugin marketplace remove $legacyMarketplace
+然后重新运行本脚本。
+"@
+}
+if ($registered -contains $marketplace) {
+  throw @"
+Codex 已注册名为 $marketplace 的插件市场（可能指向旧版本目录）。如需升级，请先运行：
+  codex plugin remove $plugin@$marketplace
+  codex plugin marketplace remove $marketplace
+然后重新运行本脚本。
+"@
 }
 Invoke-Step 'codex' @('plugin', 'marketplace', 'add', $root)
 Invoke-Step 'codex' @('plugin', 'add', "$plugin@$marketplace")

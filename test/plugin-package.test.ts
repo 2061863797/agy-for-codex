@@ -16,8 +16,8 @@ const { replaceBundle, verifyExistingBundle } =
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const tar = path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'tar.exe');
-const execute = (command: string, args: string[], cwd: string) => execFileSync(command, args, {
-  cwd, encoding: 'utf8', windowsHide: true, timeout: 90000, maxBuffer: 16 * 1024 * 1024,
+const execute = (command: string, args: string[], cwd: string, env?: NodeJS.ProcessEnv) => execFileSync(command, args, {
+  cwd, env, encoding: 'utf8', windowsHide: true, timeout: 90000, maxBuffer: 16 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'],
 });
 const read = (file: string) => JSON.parse(fs.readFileSync(file, 'utf8'));
 async function until(predicate: () => boolean | Promise<boolean>) {
@@ -286,11 +286,23 @@ test('Windows plugin ZIP relocates with metadata, production dependencies and or
   assert.equal(manifest.extensions['com.openai'].interface.displayName, 'agy for Codex');
   assert(!('hooks' in manifest.extensions['com.openai']));
   assert.deepEqual(fs.readFileSync(path.join(directory, 'install.ps1')), fs.readFileSync(path.join(root, 'plugin/install.ps1')));
-  // DryRun 只打印命令，不调用任何客户端。
-  const plan = execute(path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32/WindowsPowerShell/v1.0/powershell.exe'),
-    ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', path.join(directory, 'install.ps1'), '-DryRun'], directory);
+  // DryRun 只打印命令，不调用任何客户端，也不要求本机已安装 codex；正式安装缺少 codex 时必须报错。
+  const systemRoot = process.env.SystemRoot ?? 'C:\\Windows';
+  const powershell = path.join(systemRoot, 'System32/WindowsPowerShell/v1.0/powershell.exe');
+  const nodeShim = path.join(temporary, 'node-only-bin'); fs.mkdirSync(nodeShim);
+  fs.writeFileSync(path.join(nodeShim, 'node.cmd'), `@echo off\r\n"${process.execPath}" %*\r\n`);
+  const envWithoutCodex: NodeJS.ProcessEnv = {
+    ...Object.fromEntries(Object.entries(process.env).filter(([key]) => key.toLowerCase() !== 'path')),
+    PATH: [nodeShim, path.join(systemRoot, 'System32'), path.join(systemRoot, 'System32/WindowsPowerShell/v1.0')].join(';'),
+  };
+  const plan = execute(powershell,
+    ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', path.join(directory, 'install.ps1'), '-DryRun'],
+    directory, envWithoutCodex);
   assert.equal(plan.match(/> codex plugin marketplace add /g)?.length, 1, plan);
   assert.match(plan, /> codex plugin add agy-for-codex@agy-for-codex-local/);
+  assert.throws(() => execute(powershell,
+    ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', path.join(directory, 'install.ps1')],
+    directory, envWithoutCodex), /Codex CLI/);
   assert.deepEqual(fs.readFileSync(path.join(plugin, 'skills/antigravity-delegation/SKILL.md')),
     fs.readFileSync(path.join(root, 'plugin/skills/antigravity-delegation/SKILL.md')));
   assert.deepEqual(read(path.join(plugin, 'runtime/config.json')), read(path.join(root, 'config.json')));
@@ -398,4 +410,58 @@ test('Windows plugin ZIP relocates with metadata, production dependencies and or
       await client.close();
     }
   });
+});
+
+test('install.ps1 blocks legacy and existing marketplaces without mutating Codex', t => {
+  if (process.platform !== 'win32') return t.skip('仅验证 Windows 插件安装脚本');
+  const temporary = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'agy-install-'));
+  t.after(() => fs.rmSync(temporary, { recursive: true, force: true }));
+  const bundle = path.join(temporary, 'bundle');
+  fs.mkdirSync(path.join(bundle, 'plugins/agy-for-codex/runtime/dist'), { recursive: true });
+  fs.writeFileSync(path.join(bundle, 'plugins/agy-for-codex/runtime/dist/index.js'), '');
+  fs.copyFileSync(path.join(root, 'plugin/install.ps1'), path.join(bundle, 'install.ps1'));
+  const bin = path.join(temporary, 'bin'); fs.mkdirSync(bin);
+  fs.writeFileSync(path.join(bin, 'node.cmd'), `@echo off\r\n"${process.execPath}" %*\r\n`);
+  const fakeCodexScript = path.join(bin, 'fake-codex.mjs');
+  fs.writeFileSync(fakeCodexScript, [
+    'import fs from "node:fs";',
+    'const args = process.argv.slice(2);',
+    'if (args[0] === "plugin" && args[1] === "marketplace" && args[2] === "list") {',
+    '  process.stdout.write(process.env.FAKE_CODEX_LIST || "MARKETPLACE ROOT\\n");',
+    '  process.exit(0);',
+    '}',
+    'fs.appendFileSync(process.env.FAKE_CODEX_LOG, JSON.stringify(args) + "\\n");',
+  ].join('\n'));
+  fs.writeFileSync(path.join(bin, 'codex.cmd'), `@echo off\r\n"${process.execPath}" "${fakeCodexScript}" %*\r\n`);
+  const systemRoot = process.env.SystemRoot ?? 'C:\\Windows';
+  const powershell = path.join(systemRoot, 'System32/WindowsPowerShell/v1.0/powershell.exe');
+  const baseEnv: NodeJS.ProcessEnv = {
+    ...Object.fromEntries(Object.entries(process.env).filter(([key]) => key.toLowerCase() !== 'path')),
+    PATH: [bin, path.join(systemRoot, 'System32'), path.join(systemRoot, 'System32/WindowsPowerShell/v1.0')].join(';'),
+  };
+  const runInstall = (listOutput: string, logFile: string) => execute(powershell,
+    ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', path.join(bundle, 'install.ps1')],
+    bundle, { ...baseEnv, FAKE_CODEX_LIST: listOutput, FAKE_CODEX_LOG: logFile });
+
+  const legacyLog = path.join(temporary, 'legacy.log');
+  assert.throws(
+    () => runInstall('MARKETPLACE ROOT\nantigravity-local C:\\old\n', legacyLog),
+    /antigravity-mcp@antigravity-local[\s\S]*codex plugin marketplace remove antigravity-local/,
+  );
+  assert(!fs.existsSync(legacyLog), '检测到旧市场时不得执行安装');
+
+  const existingLog = path.join(temporary, 'existing.log');
+  assert.throws(
+    () => runInstall('MARKETPLACE ROOT\nagy-for-codex-local C:\\existing\n', existingLog),
+    /agy-for-codex@agy-for-codex-local[\s\S]*codex plugin marketplace remove agy-for-codex-local/,
+  );
+  assert(!fs.existsSync(existingLog), '检测到同名市场时不得执行安装');
+
+  const cleanLog = path.join(temporary, 'clean.log');
+  runInstall('MARKETPLACE ROOT\nopenai-bundled C:\\bundled\n', cleanLog);
+  const calls = fs.readFileSync(cleanLog, 'utf8').trim().split(/\r?\n/).map(line => JSON.parse(line));
+  assert.deepEqual(calls, [
+    ['plugin', 'marketplace', 'add', bundle],
+    ['plugin', 'add', 'agy-for-codex@agy-for-codex-local'],
+  ]);
 });

@@ -6,7 +6,7 @@
 
 **作者的 AI 订阅网站** · [灰烟（huiyan.space）](https://huiyan.space/)
 
-[快速开始](#快速开始) · [Windows 插件安装](plugin/README.md) · [调用示例](#使用示例) · [模型与配置](#配置) · [常见问题](#常见问题) · [更新](#更新)
+[快速开始](#快速开始) · [下载插件包](https://github.com/2061863797/agy-for-codex/releases) · [Windows 插件安装](plugin/README.md) · [调用示例](#使用示例) · [模型与配置](#配置) · [常见问题](#常见问题) · [更新](#更新)
 
 - **模型和推理强度**默认跟随本机 agy。可单独指定其中一项，也可为不同任务选择不同组合。
 - **普通任务默认自动审批**，agy 可以执行命令和改写文件。审核代码时建议用 `antigravity_ask` 并传 `read_only: true`。[只读模式](#安全与运行边界)会限制工具使用，无法提供系统级写保护。
@@ -26,7 +26,7 @@
 
 ## 快速开始
 
-在 Windows 上使用 Codex 且已有插件 ZIP 时，可直接按[插件说明](plugin/README.md)一键安装。如需从源码手动接入 Codex，按以下步骤操作。同一台机器上的 Codex 只需保留一种接入方式。
+在 Windows 上使用 Codex 时，可直接从 [GitHub Releases](https://github.com/2061863797/agy-for-codex/releases) 下载最新插件 ZIP，按[插件说明](plugin/README.md)一键安装。如需从源码手动接入 Codex，按以下步骤操作。同一台机器上的 Codex 只需保留一种接入方式。
 
 ### 1. 准备环境
 
@@ -319,7 +319,7 @@ ANTIGRAVITY_CONFIG_PATH = "C:/Tools/agy-for-codex/config.json"
 | `LEASE_COORDINATION_BUSY` / `WORKSPACE_LEASE_GENERATION_CHANGED` | 租约正在交接或状态已更新。先查询已有任务，再决定是否重试 |
 | `STATE_HARDLINK_UNAVAILABLE` | 在与 MCP 相同的环境下运行 `--doctor`。状态目录必须在可写的本机卷上并支持原子硬链接（Windows 如 NTFS）；不要用别的状态目录绕过正在占用的工作区 |
 | `PROCESS_TERMINATION_UNCONFIRMED` | 无法确认进程已停止，再次调用取消；确认停止前不要重新提交 |
-| `CLI_QUOTA_EXHAUSTED` | 额度用完，等额度恢复后用原会话续接，或改由 agent 自己完成 |
+| `CLI_QUOTA_EXHAUSTED` | 额度用完，等额度恢复后用原会话续接，或改由 Codex 自己完成 |
 | `CLI_CONTENT_FILTERED` | Gemini 内容过滤拒绝了本次请求，正文是拒绝通知，不能算任务完成。保留结果、文件和会话，由用户决定是否调整任务后重新提交，不自动重试或换模型 |
 | `CLI_BACKGROUND_ABORTED` | 让 agent 在前台运行验证命令，不要用后台命令 |
 | `TASK_NOT_FOUND` | 核对 `taskId`；已完成的记录只保留最近 100 个 |
@@ -371,6 +371,16 @@ node dist/index.js --doctor
 ```
 
 更新后重新连接 MCP。已启动的服务不会自动加载新版本。更新会保留已有任务和会话记录，不会重新执行任务。
+
+### 从旧仓库名 `antigravity-mcp` 迁移
+
+- **Git 远端地址**：GitHub 会自动重定向旧仓库地址，建议手动更新远端 URL：
+  ```powershell
+  git remote set-url origin https://github.com/2061863797/agy-for-codex.git
+  ```
+- **源码手动接入**：若 `config.toml` 中原配置节为 `[mcp_servers.antigravity-mcp]`，改用新版示例时请替换原配置节（如修改了本地目录名，同步更新 `args` 路径）；不要同时保留 `[mcp_servers.antigravity-mcp]` 和 `[mcp_servers.agy-for-codex]`，以免重复注册同一组 `antigravity_*` 工具。
+- **Windows 插件用户**：请先结束活动任务，执行 `codex plugin remove antigravity-mcp@antigravity-local` 与 `codex plugin marketplace remove antigravity-local` 卸载旧插件，再安装新版 `agy-for-codex`。
+- **外部配置路径**：环境变量 `ANTIGRAVITY_CONFIG_PATH` 指向旧目录（如 `...\antigravity-mcp\config.json`）时无需修改即可继续生效；如需迁移至新目录，请先更新环境变量并重启 Codex，确认生效后再删除旧文件，避免旧进程报 `INVALID_CONFIG`。
 
 ## 开发
 
