@@ -60,6 +60,7 @@ function readGuard(file: string) {
 }
 
 const busy = Symbol('workspace-guard-busy');
+const repaired = Symbol('workspace-guard-repaired');
 const rescan = Symbol('workspace-lease-generation-changed');
 const pause = new Int32Array(new SharedArrayBuffer(4));
 const coordinationBusy = () => new Error('LEASE_COORDINATION_BUSY: 工作区租约正在交接或更新；请查询现有任务，稍后再重试。');
@@ -82,7 +83,7 @@ function clearGuard(file: string, token: string): void {
     }
   }
 }
-function attemptGuard<T>(file: string, owner: GuardOwner, action: () => T, tryRepair: boolean, depth = 0): T | typeof busy {
+function attemptGuard<T>(file: string, owner: GuardOwner, action: () => T, tryRepair: boolean, depth = 0): T | typeof busy | typeof repaired {
   // 上次清理失败时仍持有原令牌，允许原进程继续完成交接或释放。
   const pending = pendingGuards.get(file);
   const retained = pending && readGuard(file)?.token === pending ? pending : undefined;
@@ -96,10 +97,13 @@ function attemptGuard<T>(file: string, owner: GuardOwner, action: () => T, tryRe
   // Slow OS identity checks occur only while we do NOT own this guard.
   if (!previous || identityState(previous.ownerPid, previous.ownerCreatedAt, undefined, true) !== 'EXITED') return busy;
   // Recovery itself is coordinated by identity, not by expiring a live guard.
-  return attemptGuard<typeof busy>(file + '.recovery', owner, (): typeof busy => {
+  return attemptGuard<typeof busy | typeof repaired>(file + '.recovery', owner, () => {
     const current = readGuard(file);
     if (current && current.token === previous.token && current.ownerPid === previous.ownerPid
-        && current.ownerCreatedAt === previous.ownerCreatedAt) fs.unlinkSync(file);
+        && current.ownerCreatedAt === previous.ownerCreatedAt) {
+      fs.unlinkSync(file);
+      return repaired;
+    }
     return busy;
   }, true, depth + 1);
 }
@@ -107,14 +111,16 @@ function coordinate<T>(action: () => T): T {
   const owner = { ownerPid: process.pid, ownerCreatedAt: requireSelfIdentity(), token: crypto.randomUUID() };
   const file = path.join(root(), 'guard');
   const until = Date.now() + 120;
-  for (let attempt = 0; attempt < 5; attempt++) {
-    // 首次落盘可能已经用完等待预算，仍须至少核对一次占用者的身份。
-    const repair = attempt === 1 || (attempt === 2 && Date.now() < until);
-    const value = attemptGuard(file, owner, action, repair);
-    if (value !== busy) return value;
+  let progressed: boolean = false;
+  for (let attempt = 0; attempt < 6; attempt++) {
+    // 首次落盘可能已经用完等待预算，仍须至少核对一次占用者；每清理一层失效锁后允许继续推进回收。
+    const repair: boolean = attempt === 1 || progressed || (attempt === 2 && Date.now() < until);
+    const value: T | typeof busy | typeof repaired = attemptGuard(file, owner, action, repair);
+    if (value !== busy && value !== repaired) return value;
+    progressed = value === repaired;
     // A stale-guard identity check can finish after the budget; still allow one cheap retry.
-    if (attempt > 1 && Date.now() >= until) break;
-    if (Date.now() < until) Atomics.wait(pause, 0, 0, 8 * (attempt + 1));
+    if (!progressed && attempt > 1 && Date.now() >= until) break;
+    if (!progressed && Date.now() < until) Atomics.wait(pause, 0, 0, 8 * (attempt + 1));
   }
   throw coordinationBusy();
 }

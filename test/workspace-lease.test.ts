@@ -101,6 +101,29 @@ test('an interrupted guard recovery can itself be reclaimed after the owner exit
   } finally { releaseWorkspaceLease('reclaim'); }
 });
 
+test('a slow disk does not abort nested stale guard recovery before acquiring the guard', t => {
+  const leases = path.join(state, '.gemini', 'antigravity-mcp-leases'), guard = path.join(leases, 'guard');
+  const directory = workspace();
+  fs.mkdirSync(leases, { recursive: true });
+  for (const file of [guard, guard + '.recovery']) fs.writeFileSync(file, '2147483647', { flag: 'wx' });
+  const link = fs.linkSync, now = Date.now;
+  let delay = 0;
+  t.mock.method(Date, 'now', () => now() + delay);
+  t.mock.method(fs, 'linkSync', (from: fs.PathLike, to: fs.PathLike) => {
+    if (to === guard) delay = 300;
+    link(from, to);
+  });
+  try {
+    assert.equal(acquireWorkspaceLease('reclaim_slow', directory), true);
+    assert.equal(fs.existsSync(guard + '.recovery'), false);
+    assert.equal(fs.existsSync(guard), false);
+  } finally {
+    releaseWorkspaceLease('reclaim_slow');
+    fs.rmSync(guard + '.recovery', { force: true });
+    fs.rmSync(guard, { force: true });
+  }
+});
+
 test('a damaged existing guard is diagnosed and retained without starting the task', async () => {
   const leases = path.join(state, '.gemini', 'antigravity-mcp-leases'), guard = path.join(leases, 'guard');
   fs.mkdirSync(leases, { recursive: true });
